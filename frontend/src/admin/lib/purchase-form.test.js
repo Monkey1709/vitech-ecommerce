@@ -16,6 +16,7 @@ test('only entirely untouched placeholders are omitted; date, code, totals and a
   const form = { SupplierId: 's1', Note: ' ghi chú ', CreatedDate: '2026-10-14', PurchaseOrderCode: 'FAKE', TotalAmount: '1', Items: [{ ProductVariantId: 'v1', OrderedQuantity: '2', UnitPrice: '1.25', ReceivedQuantity: 99, key: 'a' }, { ProductVariantId: '', OrderedQuantity: '', UnitPrice: '', Note: '', key: 'b' }] }
   expect(purchaseFormBody(form)).toEqual({ SupplierId: 's1', Note: 'ghi chú', Items: [{ ProductVariantId: 'v1', OrderedQuantity: 2, UnitPrice: '1.25', Note: null }] })
   expect(() => purchaseFormBody({ ...form, Items: [form.Items[0], { ...form.Items[1], OrderedQuantity: '1' }] })).toThrow('chọn biến thể')
+  expect(() => purchaseFormBody({ ...form, Items: [form.Items[0], { ...form.Items[1], VariantText: 'Sản phẩm chưa có' }] })).toThrow('chọn biến thể')
 })
 
 test('duplicate variants, invalid quantities, precision and overflowing totals are rejected before saving', () => {

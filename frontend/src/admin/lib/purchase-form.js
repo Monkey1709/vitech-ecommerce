@@ -17,7 +17,7 @@ export function purchaseFormTotal(lines) { return lines.reduce((total, line) => 
 
 export function purchaseFormBody(form) {
   // Leave an untouched placeholder row out of the request; partially filled rows must validate.
-  const Items = form.Items.filter((item) => item.ProductVariantId || String(item.OrderedQuantity).trim() || String(item.UnitPrice).trim() || item.Note?.trim())
+  const Items = form.Items.filter((item) => item.ProductVariantId || item.VariantText?.trim() || String(item.OrderedQuantity).trim() || String(item.UnitPrice).trim() || item.Note?.trim())
   const body = purchaseCreateBody({ ...form, Items })
   if (purchaseFormTotal(Items) > 999999999999999n) throw new Error('Tổng tiền vượt giới hạn lưu trữ 9.999.999.999.999,99đ.')
   return body

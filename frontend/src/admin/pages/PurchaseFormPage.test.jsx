@@ -22,7 +22,9 @@ function renderPage(path = '/admin/purchases/new', granted = permissions, role =
   return router
 }
 function fillLine(index, id, quantity, price) {
-  fireEvent.change(screen.getByRole('combobox', { name: 'Sản phẩm / biến thể dòng ' + index }), { target: { value: id } })
+  const picker = screen.getByRole('combobox', { name: 'Sản phẩm / biến thể dòng ' + index })
+  fireEvent.change(picker, { target: { value: variants.find(variant => variant.ProductVariantId === id).Sku } })
+  fireEvent.blur(picker)
   fireEvent.change(screen.getByRole('spinbutton', { name: 'Số lượng đặt dòng ' + index }), { target: { value: String(quantity) } })
   fireEvent.change(screen.getByRole('spinbutton', { name: 'Đơn giá nhập dòng ' + index }), { target: { value: String(price) } })
 }
@@ -88,7 +90,7 @@ test('new route matches Figma sections, keeps automatic code/date readonly and r
 test('selected variants keep manually entered prices and each row/total recalculates immediately', async () => {
   renderPage()
   await waitFor(() => expect(screen.getByRole('button', { name: 'Lưu phiếu' })).toBeEnabled())
-  fireEvent.change(screen.getByRole('combobox', { name: 'Sản phẩm / biến thể dòng 1' }), { target: { value: 'v1' } })
+  fireEvent.change(screen.getByRole('combobox', { name: 'Sản phẩm / biến thể dòng 1' }), { target: { value: 'PHONE-DEN' } })
   expect(screen.getByRole('spinbutton', { name: 'Đơn giá nhập dòng 1' })).toHaveValue(null)
   fillLine(1, 'v1', 3, 1250)
   fillLine(2, 'v2', 2, 2500)
@@ -101,12 +103,25 @@ test('selected variants keep manually entered prices and each row/total recalcul
   expect(screen.getAllByRole('combobox', { name: /Sản phẩm \/ biến thể dòng/ })).toHaveLength(2)
 })
 
+test('unknown typed products cannot be silently omitted or saved under the previous variant', async () => {
+  renderPage()
+  await waitFor(() => expect(screen.getByRole('button', { name: 'Lưu phiếu' })).toBeEnabled())
+  fireEvent.change(screen.getByRole('combobox', { name: 'Nhà cung cấp' }), { target: { value: 's1' } })
+  fillLine(1, 'v1', 2, 1250)
+  const picker = screen.getByRole('combobox', { name: 'Sản phẩm / biến thể dòng 2' })
+  fireEvent.change(picker, { target: { value: 'Không có trong danh mục' } })
+  fireEvent.click(screen.getByRole('button', { name: 'Lưu phiếu' }))
+  expect(await screen.findByRole('alert')).toHaveTextContent('Vui lòng chọn biến thể sản phẩm')
+  expect(api.createPurchase).not.toHaveBeenCalled()
+})
+
 test('supplier choices use active records, duplicate SKU choices are disabled and writes wait until save', async () => {
   renderPage()
   await waitFor(() => expect(screen.getByRole('button', { name: 'Lưu phiếu' })).toBeEnabled())
   expect(within(screen.getByRole('combobox', { name: 'Nhà cung cấp' })).queryByRole('option', { name: 'NCC ẩn' })).not.toBeInTheDocument()
   fillLine(1, 'v1', 2, 1250)
-  expect(within(screen.getByRole('combobox', { name: 'Sản phẩm / biến thể dòng 2' })).getByRole('option', { name: 'Điện thoại / Đen / PHONE-DEN' })).toBeDisabled()
+  fireEvent.click(screen.getByRole('button', { name: 'Mở danh sách sản phẩm / biến thể dòng 2' }))
+  expect(screen.getByRole('option', { name: 'Điện thoại / Đen / PHONE-DEN' })).toBeDisabled()
   expect(api.createPurchase).not.toHaveBeenCalled()
   expect(api.addPurchaseItem).not.toHaveBeenCalled()
 })
@@ -155,7 +170,7 @@ test('failed edit keeps the complete draft; retry sends one complete request and
   await screen.findByText('Không thể lưu phiếu.')
   expect(po).toEqual(base)
   expect(router.state.location.pathname).toBe('/admin/purchases/po1/edit')
-  expect(screen.getByRole('combobox', { name: 'Sản phẩm / biến thể dòng 1' })).toHaveValue('v2')
+  expect(screen.getByRole('combobox', { name: 'Sản phẩm / biến thể dòng 1' })).toHaveValue('Điện thoại / Trắng / PHONE-TRANG')
   expect(screen.getByRole('spinbutton', { name: 'Số lượng đặt dòng 1' })).toHaveValue(4)
   expect(screen.getByRole('textbox', { name: 'Ghi chú phiếu' })).toHaveValue('Ghi chú mới')
   let finish
