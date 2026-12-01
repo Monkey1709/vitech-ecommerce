@@ -47,7 +47,7 @@ export function PurchaseReportTable({ state, page, onPage, canViewPurchases }) {
     { key: 'OrderedAmount', label: 'Giá trị đặt', className: 'text-right whitespace-nowrap tabular-nums', render: formatMoney },
   ]
   return <section aria-label="Danh sách phiếu nhập trong kỳ" className="min-w-0 overflow-hidden rounded-[14px] border border-admin-border bg-white">
-    <header className="p-5"><h3 className="m-0 text-base font-semibold">Phiếu nhập trong kỳ</h3><p className="mt-1 mb-0 text-xs text-admin-muted">Mới nhất trước · Số lượng và giá trị theo sản phẩm đang lọc. Phiếu hủy / từ chối giữ giá trị đặt để tra cứu.</p></header>
+    <header className="p-5"><h3 className="m-0 text-base font-semibold">Phiếu nhập trong kỳ</h3></header>
     <AdminTable label="Phiếu nhập trong kỳ" columns={columns} rows={state.data?.Items ?? []} rowKey="PurchaseOrderId" loading={state.loading} error={state.error} onRetry={state.refresh} emptyText="Chưa có phiếu nhập trong kỳ theo bộ lọc đang chọn." className="report-purchases-table" />
     {!state.loading && !state.error && state.data && <footer className="flex flex-wrap items-center justify-between gap-3 border-t border-admin-border p-4 text-xs text-admin-muted"><span>Tổng {count(state.data.Total)} phiếu nhập</span>{state.data.Total > REPORT_PAGE_SIZE && <Pagination variant="admin" label="Phân trang phiếu nhập" itemLabel="phiếu" page={page} pageSize={REPORT_PAGE_SIZE} total={state.data.Total} onPageChange={onPage} />}</footer>}
   </section>
