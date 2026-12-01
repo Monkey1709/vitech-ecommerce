@@ -6,10 +6,10 @@ Tài liệu này mô tả báo cáo hiện hành với kỳ 6 tháng gần nhấ
 
 Không thay đổi ORM, không chạy migration, không thêm bảng/cột và không cập nhật dữ liệu nghiệp vụ. Các trường mới trong response API là kết quả SELECT/tổng hợp từ bảng, cột hiện có.
 
-- Doanh số bán hàng: tổng `OrderItems.LineTotal` sau mọi giảm giá, không gồm phí vận chuyển. Chỉ đơn Delivered/Completed có Payment Success, lọc theo DeliveredAt; EXISTS bảo đảm nhiều giao dịch thanh toán không làm nhân doanh số.
-- Tổng giá nhập: tổng `OrderItems.UnitCost × Quantity`, dùng giá đã lưu trên đơn. Giá nhập hiện tại trong danh mục thay đổi không sửa số liệu lịch sử.
+- Doanh số bán hàng: tổng `OrderItems.LineTotal` sau mọi giảm giá, không gồm phí vận chuyển. Chỉ đơn Delivered/Completed, lọc theo DeliveredAt; có Payment Success hoặc là đơn đổi trả liên kết `SourceReturnRequestId`, `TotalAmount = 0` và `PaymentStatus = Paid`. Đơn đổi ngang không tạo giao dịch thu tiền mới vẫn được tính vào số đơn, số lượng, biểu đồ, bảng sản phẩm và chi tiết. Doanh số dòng đổi ngang là 0; dòng đổi có bù thêm tính phần bù đã lưu, giá nhập vẫn theo snapshot của hàng xuất đổi. EXISTS bảo đảm nhiều giao dịch thanh toán không làm nhân doanh số.
+- Tổng giá nhập: tổng `OrderItems.UnitCost × Quantity`, trừ giá vốn hàng cũ thực tế nhập lại kho của phiếu Exchange đã Completed, dùng `UnitCost` của dòng đơn gốc nhân `RestockedQuantity`. Phần hoàn nhập gắn với dòng đơn thay thế trong kỳ ngày giao của đơn thay thế, theo trạng thái phiếu hiện tại; luồng hiện hành chỉ tạo một dòng/đơn đổi. Không cộng lại giá trị hàng cũ vào doanh số vì tiền đã ghi nhận trên đơn mua ban đầu. Chưa nhập lại kho, phiếu chưa hoàn tất hoặc hàng hỏng không được hoàn nhập giá vốn. Thiếu giá nhập hàng xuất hoặc hàng hoàn nhập thì giá vốn/lãi để chưa đủ dữ liệu. Giá nhập hiện tại trong danh mục thay đổi không sửa số liệu lịch sử. Chi tiết có `ReturnedCost` (Giá nhập hoàn lại), `Cost` là giá vốn sau bù trừ.
 - Lãi gộp: doanh số trừ tổng giá nhập; biên lãi bằng tổng lãi chia tổng doanh số. Doanh số bằng 0 thì biên lãi chưa xác định. `UnitCost <= 0` được coi là chưa có giá nhập theo quy tắc hiện hành; `Cost`, `Profit`, `Margin` trả null cho tập dữ liệu có dòng thiếu, kèm `LinesMissingCost`. Không tạo lãi giả bằng cách tính giá nhập thiếu là 0.
-- Bán hàng và lãi gộp chưa điều chỉnh trả hàng. Không gọi là lợi nhuận ròng. Phí ship, hoàn tiền, thu dư tiếp tục thuộc phần đối soát thanh toán; API `/statistics/revenue` cũ giữ nguyên cách tính và không còn dùng làm doanh số trên Dashboard.
+- Bán hàng và lãi gộp đã bù trừ giá vốn hàng đổi nhập lại kho; chưa điều chỉnh hoàn tiền trả hàng và chi phí bảo hành. Không gọi là lợi nhuận ròng. Phí ship, hoàn tiền, thu dư tiếp tục thuộc phần đối soát thanh toán; API `/statistics/revenue` cũ giữ nguyên cách tính và không còn dùng làm doanh số trên Dashboard.
 - Đơn đặt và tỷ lệ hủy xét theo OrderedAt, trạng thái tại thời điểm xem. Đã giao gồm Delivered/Completed, kể cả chưa có Payment Success; vì vậy khác tập đơn ghi nhận bán hàng.
 - Lý do hủy: tối đa 10 nội dung đã ghi, gộp chuỗi giống nhau sau bỏ khoảng trắng hai đầu. Không suy diễn nhóm lý do, không thêm cột mã lý do.
 
@@ -47,7 +47,7 @@ Bảng Bán hàng & lãi gộp bổ sung ba cột cạnh nhau: SL nhập, SL bá
 
 ## Nhãn trạng thái tiếng Việt
 
-Phần “Cách tính” của báo cáo đơn hàng dùng các tên “Đã giao”, “Hoàn tất”, “Đã hủy”, giải thích rõ ngày đặt và ngày giao. Các nhãn trạng thái trên giao diện khách hàng và Admin/Staff dùng tiếng Việt, giữ cách diễn đạt riêng của từng nghiệp vụ (ví dụ hoàn tất đơn hàng khác với trả máy sau đổi/trả). Trạng thái chưa nhận diện hiển thị “Chưa xác định”; dữ liệu trống hiển thị dấu gạch ngang.
+Các báo cáo doanh thu, đơn hàng và đơn nhập hàng không hiển thị phần “Cách tính”. Các nhãn trạng thái trên giao diện khách hàng và Admin/Staff dùng tiếng Việt, giữ cách diễn đạt riêng của từng nghiệp vụ (ví dụ hoàn tất đơn hàng khác với trả máy sau đổi/trả). Trạng thái chưa nhận diện hiển thị “Chưa xác định”; dữ liệu trống hiển thị dấu gạch ngang.
 
 Mã trạng thái gửi qua API, lưu trên đơn và dùng để xử lý nghiệp vụ giữ nguyên. Thông báo/lỗi nghiệp vụ được viết bằng tiếng Việt. Thông báo đơn hàng cũ theo mẫu hệ thống có mã trạng thái tiếng Anh được chuyển sang tiếng Việt khi xuất response; không sửa nội dung đã lưu và không thay thế các từ trong ghi chú tự do của khách hoặc nhân viên.
 

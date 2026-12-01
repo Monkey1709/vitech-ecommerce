@@ -2,9 +2,12 @@
 
 Sales use historical OrderItems.LineTotal (already contains allocated discounts),
 not catalog prices or payment totals. Payments are checked with EXISTS so retries
-or split payments cannot multiply sales. Shipping/refunds are outside this sales report.
+or split payments cannot multiply sales. Settled zero-value replacement orders need
+no new payment transaction. Shipping/refunds are outside this sales report.
+Completed exchanges recover the historical cost of units actually restocked,
+against the replacement order's delivery period. The active flow has one replacement line.
 """
-from sqlalchemy import and_, case, exists, func, select
+from sqlalchemy import and_, case, exists, func, or_, select
 from sqlalchemy.orm import aliased
 
 from app.models import (Brand, Category, Conversation, Order, OrderItem, PaymentTransaction,
@@ -13,6 +16,10 @@ from app.models import (Brand, Category, Conversation, Order, OrderItem, Payment
 
 from .chat import has_messages
 from .order_scope import order_is_responsible_to, order_responsible_staff_id
+
+
+_EXCHANGE_RETURN = aliased(ReturnRequest, name='completed_exchange_return')
+_RETURNED_ITEM = aliased(OrderItem, name='returned_order_item')
 
 
 class StatisticsReportRepository:
@@ -55,23 +62,43 @@ class StatisticsReportRepository:
         """Read historical line amounts; EXISTS prevents duplicate payment joins."""
         successful_payment = exists().where(PaymentTransaction.OrderId == Order.OrderId,
             PaymentTransaction.TransactionType == 'Payment', PaymentTransaction.Status == 'Success')
+        # An even exchange is marked Paid at creation without collecting new money.
+        settled_zero_exchange = and_(Order.SourceReturnRequestId.is_not(None),
+            Order.TotalAmount == 0, Order.PaymentStatus == 'Paid')
         query = (select(*columns).select_from(OrderItem)
             .join(Order, Order.OrderId == OrderItem.OrderId)
             .join(ProductVariant, ProductVariant.ProductVariantId == OrderItem.ProductVariantId)
             .join(Product, Product.ProductId == ProductVariant.ProductId)
+            .outerjoin(_EXCHANGE_RETURN, and_(
+                _EXCHANGE_RETURN.ReturnRequestId == Order.SourceReturnRequestId,
+                _EXCHANGE_RETURN.RequestType == 'Exchange', _EXCHANGE_RETURN.Status == 'Completed',
+                _EXCHANGE_RETURN.RestockedQuantity > 0))
+            .outerjoin(_RETURNED_ITEM, _RETURNED_ITEM.OrderItemId == _EXCHANGE_RETURN.OrderItemId)
             .where(Order.OrderStatus.in_(('Delivered', 'Completed')),
                 Order.DeliveredAt >= start, Order.DeliveredAt < end,
-                successful_payment, *self._product_filters(**filters)))
+                or_(successful_payment, settled_zero_exchange), *self._product_filters(**filters)))
         if assigned_staff_id is not None:
             query = query.where(order_is_responsible_to(assigned_staff_id))
         return query
 
     @staticmethod
-    def _sales_totals():
+    def _returned_cost():
+        # No restock is zero; a restock with missing historical cost remains unknown.
+        return case((_EXCHANGE_RETURN.ReturnRequestId.is_(None), 0),
+            (_RETURNED_ITEM.UnitCost > 0, _RETURNED_ITEM.UnitCost * _EXCHANGE_RETURN.RestockedQuantity),
+            else_=None)
+
+    @staticmethod
+    def _line_cost_missing():
+        return or_(OrderItem.UnitCost <= 0, and_(_EXCHANGE_RETURN.ReturnRequestId.is_not(None),
+            or_(_RETURNED_ITEM.UnitCost.is_(None), _RETURNED_ITEM.UnitCost <= 0)))
+
+    @classmethod
+    def _sales_totals(cls):
         return (func.sum(OrderItem.LineTotal).label('Revenue'),
             func.sum(OrderItem.Quantity).label('Quantity'),
-            func.sum(OrderItem.UnitCost * OrderItem.Quantity).label('KnownCost'),
-            func.sum(case((OrderItem.UnitCost <= 0, 1), else_=0)).label('LinesMissingCost'))
+            func.sum(OrderItem.UnitCost * OrderItem.Quantity - func.coalesce(cls._returned_cost(), 0)).label('KnownCost'),
+            func.sum(case((cls._line_cost_missing(), 1), else_=0)).label('LinesMissingCost'))
 
     def sales_chart(self, start, end, intervals, **filters):
         bucket = self._bucket(Order.DeliveredAt, intervals).label('Bucket')
@@ -142,6 +169,7 @@ class StatisticsReportRepository:
         query = self._sold_lines(OrderItem.OrderItemId, Order.OrderId, Order.OrderCode, Order.DeliveredAt,
             Product.ProductId, OrderItem.ProductName, OrderItem.VariantInfo, OrderItem.Sku,
             OrderItem.UnitCost, OrderItem.UnitPrice, OrderItem.Quantity, OrderItem.LineTotal,
+            self._returned_cost().label('ReturnedCost'), self._line_cost_missing().label('MissingCost'),
             start=start, end=end, **filters)
         if variant_id is not None:
             query = query.where(ProductVariant.ProductVariantId == variant_id)

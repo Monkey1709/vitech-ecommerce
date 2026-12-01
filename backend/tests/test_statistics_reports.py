@@ -6,7 +6,7 @@ from decimal import Decimal
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
-from sqlalchemy import JSON, MetaData, create_engine, event, update
+from sqlalchemy import JSON, MetaData, create_engine, event, select, update
 from sqlalchemy.orm import Session
 from sqlalchemy.pool import StaticPool
 
@@ -116,6 +116,249 @@ def fetch(client, kind, **query):
     response = client.get('/admin/statistics/reports/' + kind, params={**PERIOD, **query})
     assert response.status_code == 200, response.text
     return response.json()
+
+
+@pytest.fixture
+def zero_value_exchange(reports):
+    _, current, _, _, _, _ = reports
+    with Session(current['engine']) as session:
+        source = session.scalar(select(Order).join(PaymentTransaction,
+            PaymentTransaction.OrderId == Order.OrderId).where(
+                Order.OrderStatus == 'Completed', PaymentTransaction.Status == 'Success'))
+        replacement = session.scalar(select(Order).join(PaymentTransaction,
+            PaymentTransaction.OrderId == Order.OrderId).where(PaymentTransaction.Status == 'Failed'))
+        source_item = session.scalar(select(OrderItem).where(OrderItem.OrderId == source.OrderId))
+        request = ReturnRequest(ReturnRequestId=uuid.uuid4(), RequestCode='DT-EVEN-EXCHANGE',
+            CustomerId=source.CustomerId, OrderItemId=source_item.OrderItemId,
+            RequestType='Exchange', Reason='Đổi cùng sản phẩm', Status='Processing', Quantity=1,
+            RequestedAt=source.OrderedAt)
+        session.add(request)
+        replacement.SourceReturnRequestId = request.ReturnRequestId
+        replacement.PaymentStatus = 'Paid'
+        replacement.Subtotal = replacement.DiscountAmount = replacement.ExchangeCreditAmount = source_item.LineTotal
+        replacement.TotalAmount = Decimal('0')
+        replacement.items[0].DiscountAmount = source_item.LineTotal
+        replacement.items[0].LineTotal = Decimal('0')
+        # Even exchanges collect no new money and have no payment transaction.
+        for transaction in replacement.payment_transactions:
+            session.delete(transaction)
+        source_id, replacement_id = source.OrderId, replacement.OrderId
+        session.commit()
+    return reports, source_id, replacement_id
+
+
+def test_zero_value_exchange_counts_in_sales_chart_products_and_order_lines(zero_value_exchange):
+    reports, source_id, replacement_id = zero_value_exchange
+    client, current, actors, _, product, statements = reports
+    for actor in actors[1:]:
+        current['actor'] = actor
+        statements.clear()
+        result = fetch(client, 'revenue', product_id=str(product.ProductId))
+        summary = result['Summary']
+        assert summary['TotalOrders'] == 2
+        assert summary['Quantity'] == 2
+        assert Decimal(summary['Revenue']) == Decimal('200')
+        assert Decimal(summary['AverageOrderValue']) == Decimal('100')
+        assert Decimal(summary['Cost']) == Decimal('140000')
+        assert Decimal(summary['Profit']) == Decimal('200') - Decimal('140000')
+        for key in ('TotalOrders', 'Quantity', 'Revenue', 'Cost', 'Profit'):
+            assert sum(Decimal(str(point[key])) for point in result['Chart']) == Decimal(str(summary[key]))
+        assert result['Items'][0]['Quantity'] == result['TopProducts'][0]['Quantity'] == 2
+        assert result['Items'][0]['Cost'] == result['TopProducts'][0]['Cost'] == summary['Cost']
+        variants = fetch(client, 'revenue', product_id=str(product.ProductId), group_by='variant')
+        assert variants['Summary'] == summary
+        assert variants['Items'][0]['ProductVariantId'] == str(product.ProductVariantId)
+        assert variants['Items'][0]['Quantity'] == 2
+        pages = [fetch(client, 'revenue/lines', product_id=str(product.ProductId),
+            variant_id=str(product.ProductVariantId), page_size=1, page=page) for page in (1, 2)]
+        assert all(page['Total'] == 2 for page in pages)
+        lines = [page['Items'][0] for page in pages]
+        assert {line['OrderId'] for line in lines} == {str(source_id), str(replacement_id)}
+        exchanged = next(line for line in lines if line['OrderId'] == str(replacement_id))
+        assert Decimal(exchanged['Revenue']) == 0
+        assert Decimal(exchanged['Cost']) == Decimal('70000')
+        assert Decimal(exchanged['Profit']) == Decimal('-70000')
+        assert all(sql.lstrip().upper().startswith('SELECT') for sql in statements)
+
+
+@pytest.mark.parametrize('changes', [
+    {'OrderStatus': 'Pending'}, {'OrderStatus': 'Shipping'}, {'OrderStatus': 'Cancelled'},
+    {'PaymentStatus': 'Pending'}, {'PaymentStatus': 'Failed'}, {'PaymentStatus': 'Refunded'},
+    {'PaymentStatus': 'Cancelled'}, {'TotalAmount': Decimal('50')},
+    {'SourceReturnRequestId': None, 'ExchangeCreditAmount': Decimal('0')},
+    {'DeliveredAt': None},
+    {'DeliveredAt': datetime(2026, 9, 30, 16, 59, 59, tzinfo=timezone.utc)},
+    {'DeliveredAt': datetime(2026, 10, 31, 17, 0, tzinfo=timezone.utc)},
+])
+def test_exchange_inclusion_keeps_delivery_settlement_and_period_requirements(zero_value_exchange, changes):
+    reports, _, replacement_id = zero_value_exchange
+    client, current, _, _, product, _ = reports
+    with current['engine'].begin() as connection:
+        connection.execute(update(Order).where(Order.OrderId == replacement_id).values(**changes))
+    result = fetch(client, 'revenue', product_id=str(product.ProductId))
+    assert result['Summary']['TotalOrders'] == 1
+    assert result['Summary']['Quantity'] == 1
+
+
+def test_exchange_top_up_payments_do_not_duplicate_sales(zero_value_exchange):
+    reports, _, replacement_id = zero_value_exchange
+    client, current, _, _, product, _ = reports
+    with Session(current['engine']) as session:
+        replacement = session.get(Order, replacement_id)
+        replacement.TotalAmount = Decimal('50')
+        replacement.DiscountAmount = replacement.ExchangeCreditAmount = Decimal('150')
+        replacement.items[0].DiscountAmount = Decimal('150')
+        replacement.items[0].LineTotal = Decimal('50')
+        for _ in range(2):
+            session.add(PaymentTransaction(PaymentTransactionId=uuid.uuid4(), OrderId=replacement_id,
+                PaymentMethodId=replacement.PaymentMethodId, TransactionType='Payment',
+                Status='Success', Amount=Decimal('25'), PaidAt=replacement.DeliveredAt,
+                CreatedAt=replacement.OrderedAt))
+        session.commit()
+    result = fetch(client, 'revenue', product_id=str(product.ProductId))
+    assert result['Summary']['TotalOrders'] == result['Summary']['Quantity'] == 2
+    assert Decimal(result['Summary']['Revenue']) == Decimal('250')
+    assert Decimal(result['Summary']['Cost']) == Decimal('140000')
+    lines = fetch(client, 'revenue/lines', product_id=str(product.ProductId))
+    assert lines['Total'] == len(lines['Items']) == 2
+
+
+def test_zero_value_exchange_keeps_staff_report_scope(zero_value_exchange):
+    reports, source_id, replacement_id = zero_value_exchange
+    client, current, actors, _, product, _ = reports
+    with current['engine'].begin() as connection:
+        connection.execute(update(Order).where(Order.OrderId == replacement_id).values(AssignedStaffId=actors[2].user_id))
+    current['actor'] = actors[1]
+    assert fetch(client, 'revenue', product_id=str(product.ProductId))['Summary']['TotalOrders'] == 1
+    lines = fetch(client, 'revenue/lines', product_id=str(product.ProductId))
+    assert {line['OrderId'] for line in lines['Items']} == {str(source_id)}
+    current['actor'] = actors[2]
+    assert fetch(client, 'revenue', product_id=str(product.ProductId))['Summary']['TotalOrders'] == 2
+    lines = fetch(client, 'revenue/lines', product_id=str(product.ProductId))
+    assert {line['OrderId'] for line in lines['Items']} == {str(source_id), str(replacement_id)}
+
+
+@pytest.fixture
+def restocked_exchange(zero_value_exchange):
+    reports, source_id, replacement_id = zero_value_exchange
+    _, current, _, _, _, _ = reports
+    with Session(current['engine']) as session:
+        replacement = session.get(Order, replacement_id)
+        request = session.get(ReturnRequest, replacement.SourceReturnRequestId)
+        request.Status = 'Completed'
+        request.ReceivedAt = request.CompletedAt = replacement.DeliveredAt
+        request.RestockedQuantity, request.DamagedQuantity = 1, 0
+        session.execute(update(OrderItem).where(OrderItem.OrderId.in_((source_id, replacement_id))).values(UnitCost=70))
+        session.commit()
+    return reports, source_id, replacement_id
+
+
+def test_restocked_even_exchange_does_not_charge_the_same_inventory_cost_twice(restocked_exchange):
+    reports, source_id, replacement_id = restocked_exchange
+    client, current, actors, _, product, _ = reports
+    for actor in actors[1:]:
+        current['actor'] = actor
+        result = fetch(client, 'revenue', product_id=str(product.ProductId), group_by='variant')
+        summary = result['Summary']
+        assert summary['TotalOrders'] == summary['Quantity'] == 2
+        assert Decimal(summary['Revenue']) == Decimal('200')
+        assert Decimal(summary['Cost']) == Decimal('70')
+        assert Decimal(summary['Profit']) == Decimal('130')
+        assert Decimal(summary['Margin']) == Decimal('65')
+        for key in ('Revenue', 'Cost', 'Profit'):
+            assert sum(Decimal(point[key]) for point in result['Chart']) == Decimal(summary[key])
+            assert result['Items'][0][key] == result['TopProducts'][0][key] == summary[key]
+        lines = fetch(client, 'revenue/lines', product_id=str(product.ProductId), variant_id=str(product.ProductVariantId))
+        original = next(row for row in lines['Items'] if row['OrderId'] == str(source_id))
+        exchanged = next(row for row in lines['Items'] if row['OrderId'] == str(replacement_id))
+        assert Decimal(original['Cost']) == Decimal('70')
+        assert Decimal(exchanged['UnitCost']) == Decimal(exchanged['ReturnedCost']) == Decimal('70')
+        assert Decimal(exchanged['Cost']) == Decimal(exchanged['Revenue']) == Decimal(exchanged['Profit']) == 0
+        for key in ('Revenue', 'Cost', 'Profit'):
+            assert sum(Decimal(row[key]) for row in lines['Items']) == Decimal(summary[key])
+    # Later catalog prices do not change the cost of either historical unit.
+    with current['engine'].begin() as connection:
+        connection.execute(update(ProductVariant).where(ProductVariant.ProductVariantId == product.ProductVariantId).values(CostPrice=999999))
+    assert fetch(client, 'revenue', product_id=str(product.ProductId))['Summary'] == summary
+
+
+@pytest.mark.parametrize('changes', [
+    {'Status': 'Processing'}, {'Status': 'Cancelled'}, {'RequestType': 'Return'},
+    {'RestockedQuantity': 0, 'DamagedQuantity': 1},
+    {'RestockedQuantity': None, 'DamagedQuantity': None},
+])
+def test_exchange_cost_is_recovered_only_for_completed_restocked_goods(restocked_exchange, changes):
+    reports, _, replacement_id = restocked_exchange
+    client, current, _, _, product, _ = reports
+    with Session(current['engine']) as session:
+        request_id = session.get(Order, replacement_id).SourceReturnRequestId
+        session.execute(update(ReturnRequest).where(ReturnRequest.ReturnRequestId == request_id).values(**changes))
+        session.commit()
+    summary = fetch(client, 'revenue', product_id=str(product.ProductId))['Summary']
+    assert summary['TotalOrders'] == 2
+    assert Decimal(summary['Cost']) == Decimal('140')
+    lines = fetch(client, 'revenue/lines', product_id=str(product.ProductId))
+    exchanged = next(row for row in lines['Items'] if row['OrderId'] == str(replacement_id))
+    assert Decimal(exchanged['ReturnedCost']) == 0
+    assert Decimal(exchanged['Cost']) == Decimal('70')
+
+
+@pytest.mark.parametrize('missing', ['source', 'replacement'])
+def test_missing_exchange_cost_keeps_profit_unknown(restocked_exchange, missing):
+    reports, source_id, replacement_id = restocked_exchange
+    client, current, _, _, product, _ = reports
+    with current['engine'].begin() as connection:
+        connection.execute(update(OrderItem).where(OrderItem.OrderId == (source_id if missing == 'source' else replacement_id)).values(UnitCost=0))
+    result = fetch(client, 'revenue', product_id=str(product.ProductId))
+    assert result['Summary']['TotalOrders'] == 2
+    assert result['Summary']['Cost'] is None and result['Summary']['Profit'] is None
+    assert result['Summary']['LinesMissingCost'] == (2 if missing == 'source' else 1)
+    assert result['Items'][0]['Cost'] is None and result['TopProducts'][0]['Profit'] is None
+    lines = fetch(client, 'revenue/lines', product_id=str(product.ProductId))
+    exchanged = next(row for row in lines['Items'] if row['OrderId'] == str(replacement_id))
+    assert exchanged['Cost'] is None and exchanged['Profit'] is None
+    if missing == 'source':
+        assert exchanged['ReturnedCost'] is None
+    else:
+        assert Decimal(exchanged['ReturnedCost']) == Decimal('70')
+
+
+def test_exchange_recovers_only_the_returned_unit_from_a_multiple_unit_source(restocked_exchange):
+    reports, source_id, _ = restocked_exchange
+    client, current, _, _, product, _ = reports
+    with current['engine'].begin() as connection:
+        connection.execute(update(OrderItem).where(OrderItem.OrderId == source_id).values(Quantity=2, LineTotal=400))
+    summary = fetch(client, 'revenue', product_id=str(product.ProductId))['Summary']
+    assert summary['TotalOrders'] == 2 and summary['Quantity'] == 3
+    assert Decimal(summary['Revenue']) == Decimal('400')
+    assert Decimal(summary['Cost']) == Decimal('140')
+    assert Decimal(summary['Profit']) == Decimal('260')
+
+
+def test_exchange_with_top_up_recovers_old_cost_without_duplicating_customer_payment(restocked_exchange):
+    reports, _, replacement_id = restocked_exchange
+    client, current, _, _, product, _ = reports
+    with Session(current['engine']) as session:
+        replacement = session.get(Order, replacement_id)
+        replacement.Subtotal = replacement.items[0].UnitPrice = Decimal('250')
+        replacement.TotalAmount = replacement.items[0].LineTotal = Decimal('50')
+        replacement.items[0].UnitCost = Decimal('95')
+        for _ in range(2):
+            session.add(PaymentTransaction(PaymentTransactionId=uuid.uuid4(), OrderId=replacement_id,
+                PaymentMethodId=replacement.PaymentMethodId, TransactionType='Payment',
+                Status='Success', Amount=Decimal('25'), PaidAt=replacement.DeliveredAt,
+                CreatedAt=replacement.OrderedAt))
+        session.commit()
+    summary = fetch(client, 'revenue', product_id=str(product.ProductId))['Summary']
+    assert summary['TotalOrders'] == 2 and summary['Quantity'] == 2
+    assert Decimal(summary['Revenue']) == Decimal('250')
+    assert Decimal(summary['Cost']) == Decimal('95')
+    assert Decimal(summary['Profit']) == Decimal('155')
+    lines = fetch(client, 'revenue/lines', product_id=str(product.ProductId))
+    exchanged = next(row for row in lines['Items'] if row['OrderId'] == str(replacement_id))
+    assert Decimal(exchanged['ReturnedCost']) == Decimal('70')
+    assert Decimal(exchanged['Cost']) == Decimal('25')
+    assert Decimal(exchanged['Profit']) == Decimal('25')
 
 
 def test_sales_snapshot_discounts_distinct_orders_and_payment_exists(reports):

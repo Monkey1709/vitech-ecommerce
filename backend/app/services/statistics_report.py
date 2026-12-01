@@ -182,11 +182,11 @@ class StatisticsReportService(BaseService):
             assigned_staff_id=self._staff_scope(actor))
         items = []
         for row in rows:
-            cost = row['UnitCost'] * row['Quantity'] if row['UnitCost'] > 0 else None
+            cost = None if row['MissingCost'] else row['UnitCost'] * row['Quantity'] - row['ReturnedCost']
             items.append(SalesReportLine(Key=str(row['OrderItemId']), OrderId=row['OrderId'], OrderCode=row['OrderCode'],
                 DeliveredAt=row['DeliveredAt'], ProductId=row['ProductId'], ProductName=row['ProductName'],
                 VariantInfo=row['VariantInfo'], Sku=row['Sku'], Quantity=row['Quantity'], UnitPrice=row['UnitPrice'],
                 UnitCost=row['UnitCost'] if row['UnitCost'] > 0 else None,
                 Discount=row['UnitPrice'] * row['Quantity'] - row['LineTotal'], Revenue=row['LineTotal'],
-                Cost=cost, Profit=row['LineTotal'] - cost if cost is not None else None))
+                ReturnedCost=row['ReturnedCost'], Cost=cost, Profit=row['LineTotal'] - cost if cost is not None else None))
         return SalesLinesResponse(Period=period, Items=items, Total=total, Page=page, PageSize=page_size)

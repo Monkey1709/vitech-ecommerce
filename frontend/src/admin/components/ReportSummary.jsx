@@ -7,8 +7,8 @@ export default function ReportSummary({ tab, data, loading, error, filtered = fa
   const total = data?.TotalOrders ?? 0
   const cards = tab === 'revenue' ? [
     ['Doanh số bán hàng', reportMoney(data?.Revenue), 'Sau giảm giá · Không gồm phí ship'],
-    ['Tổng giá nhập', reportMoney(data?.Cost), data?.LinesMissingCost ? data.LinesMissingCost + ' dòng chưa có giá nhập' : 'Giá nhập đã lưu trên đơn'],
-    ['Lãi gộp', reportMoney(data?.Profit), 'Biên lãi ' + reportMargin(data?.Margin) + ' · Trước điều chỉnh trả hàng'],
+    ['Tổng giá nhập', reportMoney(data?.Cost), data?.LinesMissingCost ? data.LinesMissingCost + ' dòng chưa có giá nhập' : 'Đã trừ giá nhập hàng đổi nhập lại'],
+    ['Lãi gộp', reportMoney(data?.Profit), 'Biên lãi ' + reportMargin(data?.Margin) + ' · Chưa gồm hoàn tiền'],
     ['Đơn ghi nhận bán hàng', total.toLocaleString('vi-VN'), (filtered ? 'Doanh số SP đã chọn / đơn: ' : 'Trung bình / đơn: ') + formatMoney(data?.AverageOrderValue ?? 0)],
   ] : [
     ['Đơn đặt trong kỳ', total.toLocaleString('vi-VN'), 'Theo ngày đặt hàng'],

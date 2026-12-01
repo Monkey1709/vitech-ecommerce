@@ -20,12 +20,14 @@ export default function ReportProductDetails({ product, query, onClose }) {
     { key: 'Sku', label: 'SKU / Biến thể', render: (sku, row) => <span>{sku}<small className="mt-1 block text-xs text-admin-muted">{row.VariantInfo}</small></span> },
     { key: 'Quantity', label: 'SL' }, { key: 'UnitPrice', label: 'Đơn giá', render: money },
     { key: 'Discount', label: 'Giảm giá', render: money }, { key: 'Revenue', label: 'Tiền hàng', render: money },
-    { key: 'UnitCost', label: 'Giá nhập / SP', render: money }, { key: 'Cost', label: 'Tổng giá nhập', render: money },
+    { key: 'UnitCost', label: 'Giá nhập / SP', render: money },
+    { key: 'ReturnedCost', label: 'Giá nhập hoàn lại', render: (value) => money(value === undefined ? 0 : value) },
+    { key: 'Cost', label: 'Giá vốn ghi nhận', render: money },
     { key: 'Profit', label: 'Lãi gộp', render: money },
   ]
   return <dialog ref={dialog} className="report-drawer font-admin" aria-labelledby={title} onCancel={(event) => { event.preventDefault(); onClose() }} onClick={(event) => { if (event.target === dialog.current) onClose() }}>
     <div className="flex min-h-full flex-col gap-5"><header className="flex items-start justify-between gap-4"><div><h2 id={title} className="m-0 text-xl font-bold">{product.ProductName}</h2>{product.ProductVariantId && <p className="mt-2 mb-0 text-sm font-medium">{[product.VariantName, product.Sku].filter(Boolean).join(' · ')}</p>}<p className="mt-2 mb-0 text-sm text-admin-muted">Các dòng đơn đã ghi nhận bán hàng · {reportRangeLabel(query.date_from, query.date_to)}</p></div><button type="button" autoFocus className="report-button" onClick={onClose}>Đóng</button></header>
-      <p className="m-0 rounded-lg bg-admin-page p-3 text-sm text-admin-muted">Giá bán, giảm giá và giá nhập được lấy từ dữ liệu đã lưu trên đơn. Bấm mã đơn để xem chi tiết, nút Quay lại báo cáo sẽ giữ nguyên kỳ, bộ lọc và sản phẩm đang xem.</p>
+      <p className="m-0 rounded-lg bg-admin-page p-3 text-sm text-admin-muted">Giá bán, giảm giá và giá nhập được lấy từ dữ liệu đã lưu trên đơn. Giá vốn ghi nhận đã trừ giá nhập hàng cũ thực tế nhập lại kho khi hoàn tất đổi hàng. Bấm mã đơn để xem chi tiết, nút Quay lại báo cáo sẽ giữ nguyên kỳ, bộ lọc và sản phẩm đang xem.</p>
       <AdminTable label="Chi tiết bán hàng theo đơn" columns={columns} rows={state.data?.Items ?? []} rowKey="Key" loading={state.loading} error={state.error} onRetry={state.refresh} emptyText="Chưa có dòng đơn trong kỳ đã chọn." className="report-table" />
       {state.data?.Total > REPORT_PAGE_SIZE && <Pagination variant="admin" itemLabel="dòng đơn" page={page} pageSize={REPORT_PAGE_SIZE} total={state.data.Total} onPageChange={setPage} />}
     </div>

@@ -52,12 +52,3 @@ export function PurchaseReportTable({ state, page, onPage, canViewPurchases }) {
     {!state.loading && !state.error && state.data && <footer className="flex flex-wrap items-center justify-between gap-3 border-t border-admin-border p-4 text-xs text-admin-muted"><span>Tổng {count(state.data.Total)} phiếu nhập</span>{state.data.Total > REPORT_PAGE_SIZE && <Pagination variant="admin" label="Phân trang phiếu nhập" itemLabel="phiếu" page={page} pageSize={REPORT_PAGE_SIZE} total={state.data.Total} onPageChange={onPage} />}</footer>}
   </section>
 }
-
-export function PurchaseReportRules() {
-  return <>
-    <p><strong>Số phiếu nhập:</strong> Mỗi phiếu tạo trong kỳ được đếm một lần, theo ngày Việt Nam và trạng thái hiện tại.</p>
-    <p><strong>Số lượng và giá trị đặt:</strong> Cộng các dòng hàng phù hợp bộ lọc, không gồm phiếu đã hủy hoặc bị từ chối. Giá trị đặt là số tiền trên phiếu, chưa thể hiện khoản tiền đã thanh toán cho nhà cung cấp.</p>
-    <p><strong>Số lượng đã nhận:</strong> Lũy kế thực nhận đến thời điểm xem của các phiếu tạo trong kỳ, kể cả nhận sau kỳ. Đây không phải số lượng nhận riêng trong khoảng ngày đang chọn.</p>
-    <p><strong>Bộ lọc:</strong> Nhà cung cấp, danh mục, thương hiệu và sản phẩm được kết hợp đồng thời. Khi lọc sản phẩm, chỉ tính các dòng hàng phù hợp, số phiếu và trạng thái vẫn đếm một lần mỗi phiếu.</p>
-  </>
-}

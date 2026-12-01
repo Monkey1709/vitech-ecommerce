@@ -68,6 +68,36 @@ test('summary and product table keep daily chart points from the report API', as
   expect(api.getAdminData).toHaveBeenCalledWith('access-for-test', '/admin/statistics/reports/revenue',
     expect.objectContaining({ date_from: '2026-09-01', date_to: '2026-09-30', sort: 'revenue_desc' }), expect.any(AbortSignal))
 })
+test('restocked exchange shows recovered cost and keeps the original paid margin', async () => {
+  const read = api.getAdminData.getMockImplementation()
+  api.getAdminData.mockImplementation(async (token, path, query, signal) => {
+    const result = await read(token, path, query, signal)
+    if (path === '/admin/statistics/reports/revenue') {
+      result.Summary = { ...result.Summary, TotalOrders: 2, Quantity: 2, AverageOrderValue: '50000' }
+      result.Items = result.Items.map(row => ({ ...row, Quantity: 2 }))
+    }
+    if (path === '/admin/statistics/reports/revenue/lines') {
+      const original = { ...result.Items[0], ReturnedCost: '0' }
+      result.Items = [original, { ...original, Key: 'exchange', OrderId: 'o2', OrderCode: 'VT-DOI-001',
+        Discount: '110000', Revenue: '0', ReturnedCost: '60000', Cost: '0', Profit: '0' }]
+      result.Total = 2
+    }
+    return result
+  })
+  open('/admin/reports?period=month&month=2026-11')
+  fireEvent.click(await screen.findByRole('button', { name: 'Doanh số trang 1' }, { timeout: 5000 }))
+  expect(within(screen.getByRole('article', { name: 'Đơn ghi nhận bán hàng' })).getByText('2')).toBeInTheDocument()
+  expect(within(screen.getByRole('article', { name: 'Tổng giá nhập' })).getByText(/60\.000/)).toBeInTheDocument()
+  expect(within(screen.getByRole('article', { name: 'Lãi gộp' })).getByText(/40\.000/)).toBeInTheDocument()
+  const dialog = await screen.findByRole('dialog')
+  const row = (await within(dialog).findByRole('link', { name: 'VT-DOI-001' })).closest('tr')
+  const headers = within(dialog).getAllByRole('columnheader').map(cell => cell.textContent)
+  const cells = within(row).getAllByRole('cell')
+  for (const [label, value] of [['Giá nhập / SP', /60\.000/], ['Giá nhập hoàn lại', /60\.000/], ['Giá vốn ghi nhận', /^0/], ['Lãi gộp', /^0/]]) {
+    expect(cells[headers.indexOf(label)]).toHaveTextContent(value)
+  }
+})
+
 test('filters persist in URL, survive switching tabs and restore with Back', async () => {
   const router = open()
   await screen.findByText('Doanh số trang 1')
@@ -161,7 +191,7 @@ test.each(['Admin', 'Staff'])('%s opens cancelled orders on demand with the same
   fireEvent.click(trigger)
   const details = await screen.findByRole('region', { name: 'Đơn đã hủy trong kỳ' })
   expect(await within(details).findByRole('link', { name: 'VT-HUY-1' })).toHaveAttribute('href', '/admin/orders/cancelled-1')
-  expect(within(details).getAllByRole('columnheader').map((cell) => cell.textContent)).toEqual(['Mã đơn', 'Ngày đặt', 'Khách hàng', 'Giá trị đơn', 'Lý do hủy'])
+  expect(within(details).getAllByRole('columnheader').map((cell) => cell.textContent)).toEqual(['Mã đơn', 'Ngày đặt', 'Khách hàng', 'Người xử lý', 'Giá trị đơn', 'Lý do hủy'])
   expect(within(details).getByText('Khách 1')).toBeInTheDocument()
   expect(within(details).getByText('Đổi nhu cầu mua hàng')).toBeInTheDocument()
   expect(within(details).getByText('Không ghi lý do')).toBeInTheDocument()
@@ -246,11 +276,12 @@ test.each(['Admin', 'Staff'])('%s opens delivered orders with the applied filter
   fireEvent.click(trigger)
   const details = await screen.findByRole('region', { name: 'Đơn đã giao trong kỳ' })
   expect(await within(details).findByRole('link', { name: 'VT-GIAO-1' })).toHaveAttribute('href', '/admin/orders/delivered-1')
-  expect(within(details).getAllByRole('columnheader').map((cell) => cell.textContent)).toEqual(['Mã đơn', 'Ngày đặt', 'Ngày giao', 'Khách hàng', 'Giá trị đơn', 'Trạng thái'])
+  expect(within(details).getAllByRole('columnheader').map((cell) => cell.textContent)).toEqual(['Mã đơn', 'Ngày đặt', 'Ngày giao', 'Khách hàng', 'Người xử lý', 'Giá trị đơn', 'Trạng thái'])
   expect(within(details).getByText('Đã giao', { exact: true })).toBeInTheDocument()
   expect(within(details).getByText('Hoàn tất', { exact: true })).toBeInTheDocument()
   expect(within(details).getByText('00:00 02/10/2026')).toBeInTheDocument()
-  expect(within(details).getByText('—', { exact: true })).toBeInTheDocument()
+  const completedOrder = within(details).getByRole('link', { name: 'VT-GIAO-2' }).closest('tr')
+  expect(within(completedOrder).getAllByRole('cell')[2]).toHaveTextContent('—')
   expect(within(details).getByText(/kể cả khi chưa thanh toán/)).toBeInTheDocument()
   expect(api.getAdminData).toHaveBeenCalledWith('access-for-test', '/admin/statistics/reports/orders/delivered', {
     date_from: '2026-09-01', date_to: '2026-09-30', category_id: 'cat1', brand_id: 'b1', product_id: 'p1', page: 1, page_size: 10,

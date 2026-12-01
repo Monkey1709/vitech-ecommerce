@@ -138,6 +138,7 @@ class SalesReportLine(ResponseSchema):
     Quantity: int
     Discount: Decimal
     Revenue: Decimal
+    ReturnedCost: Decimal | None = Decimal('0')
     Cost: Decimal | None
     Profit: Decimal | None
 
