@@ -2,12 +2,13 @@
 
 import uuid
 
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.orm import selectinload
 
-from app.models import ShipmentReturn, ShipmentReturnItem
+from app.models import Order, ShipmentReturn, ShipmentReturnItem
 
 from .base import BaseRepository
+from .order_scope import order_is_responsible_to
 
 
 class ShipmentReturnRepository(BaseRepository[ShipmentReturn]):
@@ -26,19 +27,29 @@ class ShipmentReturnRepository(BaseRepository[ShipmentReturn]):
         return rows[0] if rows else None
 
     def list_returns(
-        self, *, status: str | None = None, offset: int | None = None, limit: int | None = None
+        self, *, status: str | None = None, assigned_staff_id: uuid.UUID | None = None,
+        offset: int | None = None, limit: int | None = None
     ) -> list[ShipmentReturn]:
         conditions = [] if status is None else [ShipmentReturn.Status == status]
-        return self.get_all(
-            *conditions,
-            order_by=(ShipmentReturn.CreatedAt, ShipmentReturn.ShipmentReturnId),
-            offset=offset,
-            limit=limit,
-            options=(selectinload(ShipmentReturn.items),),
-        )
+        stmt = select(ShipmentReturn).join(Order, Order.OrderId == ShipmentReturn.OrderId).where(*conditions)
+        if assigned_staff_id is not None:
+            stmt = stmt.where(order_is_responsible_to(assigned_staff_id))
+        stmt = stmt.order_by(ShipmentReturn.CreatedAt, ShipmentReturn.ShipmentReturnId)
+        if offset is not None:
+            stmt = stmt.offset(offset)
+        if limit is not None:
+            stmt = stmt.limit(limit)
+        stmt = stmt.options(selectinload(ShipmentReturn.items))
+        return list(self.session.scalars(stmt).all())
 
-    def count_returns(self, *, status: str | None = None) -> int:
-        return self.count(*([] if status is None else [ShipmentReturn.Status == status]))
+    def count_returns(self, *, status: str | None = None, assigned_staff_id: uuid.UUID | None = None) -> int:
+        conditions = [] if status is None else [ShipmentReturn.Status == status]
+        stmt = select(func.count(ShipmentReturn.ShipmentReturnId)).select_from(ShipmentReturn).join(
+            Order, Order.OrderId == ShipmentReturn.OrderId
+        ).where(*conditions)
+        if assigned_staff_id is not None:
+            stmt = stmt.where(order_is_responsible_to(assigned_staff_id))
+        return int(self.session.scalar(stmt) or 0)
 
 
 class ShipmentReturnItemRepository(BaseRepository[ShipmentReturnItem]):

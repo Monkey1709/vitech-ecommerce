@@ -25,11 +25,11 @@ Thời gian dùng ngày lịch Việt Nam, tự cập nhật khi sang ngày ho�
 
 Báo cáo có ba tab: Bán hàng & lãi gộp, Đơn hàng và Đơn nhập hàng. Bộ lọc gồm tháng bất kỳ, quý, năm, sáu tháng gần nhất, khoảng ngày tự chọn tối đa 366 ngày; hỗ trợ năm trước. Kỳ đang chạy kết thúc hôm nay. Danh mục, thương hiệu, sản phẩm được áp dụng đồng thời lên toàn bộ báo cáo. Tab Đơn nhập hàng bổ sung nhà cung cấp; danh sách có cả nhà cung cấp ngừng hoạt động để tra cứu lịch sử.
 
-Trong tab Đơn hàng, bấm thẻ “Đã hủy” để mở bảng đơn hủy ngay dưới các thẻ. Bảng giữ nguyên kỳ, danh mục, thương hiệu và sản phẩm đang lọc; gồm mã đơn, ngày đặt, khách hàng, giá trị đơn và lý do hủy. Đây là các đơn đặt trong kỳ và hiện đã hủy, cùng phạm vi với số trên thẻ. Một đơn có nhiều SKU khớp bộ lọc vẫn chỉ hiện một dòng. Giá trị đơn là tổng tiền đã lưu trên đơn, gồm phí vận chuyển nếu có, không phải doanh số của các sản phẩm đang lọc.
+Trong tab Đơn hàng, bấm thẻ “Đã hủy” để mở bảng đơn hủy ngay dưới các thẻ. Bảng giữ nguyên kỳ, danh mục, thương hiệu và sản phẩm đang lọc; gồm mã đơn, ngày đặt, khách hàng, người xử lý, giá trị đơn và lý do hủy. Đây là các đơn đặt trong kỳ và hiện đã hủy, cùng phạm vi với số trên thẻ. Một đơn có nhiều SKU khớp bộ lọc vẫn chỉ hiện một dòng. Giá trị đơn là tổng tiền đã lưu trên đơn, gồm phí vận chuyển nếu có, không phải doanh số của các sản phẩm đang lọc.
 
 Danh sách đơn hủy có phân trang riêng trong URL (`cancelled=1`, `cancelled_page`), vẫn mở khi áp dụng bộ lọc mới và về trang đầu. Đổi tab sẽ đóng danh sách; Back khôi phục đúng trạng thái. Bấm mã đơn mở chi tiết nếu có quyền xem đơn, sau đó “Quay lại báo cáo” giữ nguyên kỳ, bộ lọc và trang danh sách. Phần lý do hủy phổ biến vẫn hiển thị. Thẻ số đơn hủy trên Tổng quan tiếp tục chỉ hiển thị số liệu.
 
-Bấm thẻ “Đã giao” trong tab Đơn hàng để xem danh sách tương tự, gồm mã đơn, ngày đặt, ngày giao, khách hàng, giá trị đơn và trạng thái tiếng Việt. Gồm các đơn hiện ở trạng thái Đã giao hoặc Hoàn tất, kể cả khi chưa thanh toán; vẫn lọc kỳ theo ngày đặt, không theo ngày giao. Ngày giao chưa có thì hiển thị “—”. Danh sách dùng `delivered=1`, `delivered_page`, giữ kỳ/bộ lọc và trang khi mở đơn rồi quay lại. Áp dụng bộ lọc mới giữ danh sách mở và về trang đầu; đổi tab đóng danh sách. Mỗi lần chỉ mở một trong hai danh sách đã giao/đã hủy; bấm thẻ còn lại sẽ chuyển danh sách. Các thẻ đơn hàng trên Tổng quan chỉ hiển thị số liệu.
+Bấm thẻ “Đã giao” trong tab Đơn hàng để xem danh sách tương tự, gồm mã đơn, ngày đặt, ngày giao, khách hàng, người xử lý, giá trị đơn và trạng thái tiếng Việt. Gồm các đơn hiện ở trạng thái Đã giao hoặc Hoàn tất, kể cả khi chưa thanh toán; vẫn lọc kỳ theo ngày đặt, không theo ngày giao. Ngày giao chưa có thì hiển thị “—”. Danh sách dùng `delivered=1`, `delivered_page`, giữ kỳ/bộ lọc và trang khi mở đơn rồi quay lại. Áp dụng bộ lọc mới giữ danh sách mở và về trang đầu; đổi tab đóng danh sách. Mỗi lần chỉ mở một trong hai danh sách đã giao/đã hủy; bấm thẻ còn lại sẽ chuyển danh sách. Các thẻ đơn hàng trên Tổng quan chỉ hiển thị số liệu.
 
 Biểu đồ tối đa 31 ngày hiển thị từng ngày, khoảng dài hơn hiển thị từng tháng. Doanh số dùng cột, lãi gộp dùng đường; hỗ trợ lãi âm và ngắt đường khi thiếu giá nhập. Đơn hàng dùng cột chồng theo trạng thái.
 
@@ -66,6 +66,12 @@ Mã trạng thái gửi qua API, lưu trên đơn và dùng để xử lý nghi�
 - `GET /admin/variants`: dùng các bộ lọc tồn kho hiện có `in_stock`, `low_stock`, `out_of_stock`. Không thêm endpoint hoặc bảng SKU.
 
 Tất cả endpoint chỉ đọc, yêu cầu Staff/Admin. Schema response không phải schema database.
+
+## Phạm vi báo cáo theo nhân viên phụ trách
+
+Admin xem báo cáo trên toàn bộ đơn hàng và có thể lọc theo nhân viên phụ trách ở các chức năng quản lý đơn. Staff chỉ xem số liệu và chi tiết được tính từ các đơn do tài khoản đó phụ trách. Phạm vi này áp dụng đồng nhất cho biểu đồ, tóm tắt, phân trang, danh sách đơn đã giao/đã hủy, doanh số, doanh thu, giá vốn và sản phẩm bán chạy; các API thống kê cũ cũng lọc theo cùng quy tắc.
+
+Đơn `Pending` chưa có người phụ trách có thể xuất hiện trong hàng đợi để Staff tiếp nhận, nhưng không được tính vào báo cáo cá nhân trước khi được nhận. Backend lấy định danh từ phiên đăng nhập, không tin bộ lọc nhân viên do client gửi.
 
 ## Xác minh
 

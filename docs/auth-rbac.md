@@ -92,6 +92,10 @@ Quyết định 09/10/2026: mã giảm giá thuộc Khuyến mãi; **Xuất báo
 - Danh mục/thương hiệu/nhà cung cấp đã ẩn vẫn hiện với Staff/Admin ở trạng thái ẩn (B3.12, 3.13, 3.16), khách hàng không thấy.
 - Luồng hoàn tiền (COD hoàn theo cách nào, công thức số tiền) vẫn cần đặc tả trước khi làm service. Quyền điều chỉnh tồn trực tiếp, duyệt đăng nội dung và chuyển người phụ trách vẫn cần mô tả riêng; chưa mở mặc định.
 
+## Điều chỉnh hiện hành 01/12/2026 — phạm vi đơn hàng Staff
+
+Quy tắc cũ cho phép Staff xem đơn `Pending` chưa có người phụ trách đã được thay thế. Staff chỉ được xem và xử lý đơn được phân công cho chính mình; Admin xem toàn bộ đơn. Đơn chưa phân công chỉ hiển thị cho Admin. Admin có thể phân công hoặc đổi nhân viên cho đơn `Pending` sang một tài khoản Staff đang hoạt động. Staff không thể tự nhận đơn chưa phân công. Báo cáo của Staff chỉ tổng hợp các đơn thuộc phạm vi này.
+
 
 ---
 

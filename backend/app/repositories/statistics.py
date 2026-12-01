@@ -18,6 +18,8 @@ from sqlalchemy.orm import Session
 
 from app.models import Order, OrderItem, PaymentTransaction, Product, ProductSerial, ProductVariant, ReturnRequest
 
+from .order_scope import order_is_responsible_to
+
 REVENUE_ORDER_STATUSES = ("Delivered", "Completed")
 TX_PAYMENT = "Payment"
 TX_REFUND = "Refund"
@@ -71,11 +73,16 @@ class StatisticsRepository:
 
     # ------------------------------------------------------------------ đơn hàng
 
-    def count_orders_by_status(self, start: datetime, end: datetime) -> dict[str, int]:
+    def count_orders_by_status(
+        self, start: datetime, end: datetime, *, assigned_staff_id: uuid.UUID | None = None
+    ) -> dict[str, int]:
         """Số đơn theo OrderStatus, lọc theo OrderedAt trong [start, end)."""
+        conditions = [Order.OrderedAt >= start, Order.OrderedAt < end]
+        if assigned_staff_id is not None:
+            conditions.append(order_is_responsible_to(assigned_staff_id))
         stmt = (
             select(Order.OrderStatus, func.count(Order.OrderId))
-            .where(Order.OrderedAt >= start, Order.OrderedAt < end)
+            .where(*conditions)
             .group_by(Order.OrderStatus)
         )
         return {status: int(count) for status, count in self.session.execute(stmt)}
@@ -104,14 +111,20 @@ class StatisticsRepository:
             PaymentTransaction.Status == TX_SUCCESS,
         )
 
-    def _revenue_order_ids(self, start: datetime, end: datetime):
-        return select(Order.OrderId).where(*self._delivered_in(start, end), self._has_successful_payment())
+    def _revenue_order_ids(self, start: datetime, end: datetime, *, assigned_staff_id=None):
+        conditions = [*self._delivered_in(start, end), self._has_successful_payment()]
+        if assigned_staff_id is not None:
+            conditions.append(order_is_responsible_to(assigned_staff_id))
+        return select(Order.OrderId).where(*conditions)
 
-    def revenue_totals(self, start: datetime, end: datetime) -> RevenueTotals:
+    def revenue_totals(self, start: datetime, end: datetime, *, assigned_staff_id=None) -> RevenueTotals:
         """Tổng giá trị đơn, tiền đã thu, đã hoàn, đang chờ hoàn của các đơn ghi nhận doanh thu trong khoảng."""
         paid = self._transaction_totals(TX_PAYMENT, TX_SUCCESS)
         refunded = self._transaction_totals(TX_REFUND, TX_SUCCESS)
         pending = self._transaction_totals(TX_REFUND, TX_PENDING)
+        conditions = list(self._delivered_in(start, end))
+        if assigned_staff_id is not None:
+            conditions.append(order_is_responsible_to(assigned_staff_id))
         stmt = (
             select(
                 func.count(Order.OrderId),
@@ -125,33 +138,38 @@ class StatisticsRepository:
             .join(paid, paid.c.OrderId == Order.OrderId)  # INNER JOIN: chỉ đơn có Payment Success
             .outerjoin(refunded, refunded.c.OrderId == Order.OrderId)
             .outerjoin(pending, pending.c.OrderId == Order.OrderId)
-            .where(*self._delivered_in(start, end))
+            .where(*conditions)
         )
         count, value, shipping, collected, refunded_total, pending_total = self.session.execute(stmt).one()
         return RevenueTotals(int(count or 0), Decimal(value or _ZERO), Decimal(shipping or _ZERO),
                              Decimal(collected or _ZERO), Decimal(refunded_total or _ZERO), Decimal(pending_total or _ZERO))
 
-    def count_delivered_without_payment(self, start: datetime, end: datetime) -> int:
+    def count_delivered_without_payment(self, start: datetime, end: datetime, *, assigned_staff_id=None) -> int:
         """Đơn đã giao trong khoảng nhưng chưa có Payment Success (không được tính doanh thu)."""
-        stmt = select(func.count(Order.OrderId)).where(*self._delivered_in(start, end), ~self._has_successful_payment())
+        conditions = [*self._delivered_in(start, end), ~self._has_successful_payment()]
+        if assigned_staff_id is not None:
+            conditions.append(order_is_responsible_to(assigned_staff_id))
+        stmt = select(func.count(Order.OrderId)).where(*conditions)
         return int(self.session.scalar(stmt) or 0)
 
     # ------------------------------------------------------------------ giá vốn
 
-    def cogs_totals(self, start: datetime, end: datetime) -> CogsTotals:
+    def cogs_totals(self, start: datetime, end: datetime, *, assigned_staff_id=None) -> CogsTotals:
         """Giá vốn theo snapshot OrderItems.UnitCost × Quantity của các đơn ghi nhận doanh thu; UnitCost = 0 = thiếu."""
         stmt = select(
             func.count(OrderItem.OrderItemId),
             func.coalesce(func.sum(OrderItem.Quantity), 0),
             func.coalesce(func.sum(case((OrderItem.UnitCost > 0, OrderItem.UnitCost * OrderItem.Quantity), else_=0)), 0),
             func.coalesce(func.sum(case((OrderItem.UnitCost == 0, 1), else_=0)), 0),
-        ).where(OrderItem.OrderId.in_(self._revenue_order_ids(start, end)))
+        ).where(OrderItem.OrderId.in_(self._revenue_order_ids(start, end, assigned_staff_id=assigned_staff_id)))
         lines, units, known, missing = self.session.execute(stmt).one()
         return CogsTotals(int(lines or 0), int(units or 0), Decimal(known or _ZERO), int(missing or 0))
 
     # ------------------------------------------------------------------ sản phẩm
 
-    def top_products(self, start: datetime, end: datetime, *, rank_by: str, limit: int) -> list[TopProductRow]:
+    def top_products(
+        self, start: datetime, end: datetime, *, rank_by: str, limit: int, assigned_staff_id=None
+    ) -> list[TopProductRow]:
         """Biến thể bán chạy trong các đơn ghi nhận doanh thu: SL = Σ Quantity, doanh thu dòng = Σ LineTotal."""
         quantity = func.sum(OrderItem.Quantity).label("Quantity")
         revenue = func.sum(OrderItem.LineTotal).label("Revenue")
@@ -162,7 +180,7 @@ class StatisticsRepository:
             .select_from(OrderItem)
             .join(ProductVariant, ProductVariant.ProductVariantId == OrderItem.ProductVariantId)
             .join(Product, Product.ProductId == ProductVariant.ProductId)
-            .where(OrderItem.OrderId.in_(self._revenue_order_ids(start, end)))
+            .where(OrderItem.OrderId.in_(self._revenue_order_ids(start, end, assigned_staff_id=assigned_staff_id)))
             .group_by(ProductVariant.ProductVariantId, Product.ProductId, Product.Name, ProductVariant.Sku,
                       ProductVariant.VariantName)
             .order_by(desc(primary), desc(secondary), ProductVariant.ProductVariantId)
@@ -172,7 +190,7 @@ class StatisticsRepository:
                 for v, p, name, sku, vname, q, r in self.session.execute(stmt)]
 
     def returned_quantities(
-        self, start: datetime, end: datetime, variant_ids: list[uuid.UUID]
+        self, start: datetime, end: datetime, variant_ids: list[uuid.UUID], *, assigned_staff_id=None
     ) -> dict[uuid.UUID, int]:
         """Số lượng đã trả lại (ReturnRequests Return đã Completed) của dòng đơn thuộc các đơn ghi nhận doanh thu."""
         if not variant_ids:
@@ -184,7 +202,7 @@ class StatisticsRepository:
             .where(
                 ReturnRequest.RequestType == RETURN_TYPE,
                 ReturnRequest.Status == RETURN_COMPLETED,
-                OrderItem.OrderId.in_(self._revenue_order_ids(start, end)),
+                OrderItem.OrderId.in_(self._revenue_order_ids(start, end, assigned_staff_id=assigned_staff_id)),
                 OrderItem.ProductVariantId.in_(variant_ids),
             )
             .group_by(OrderItem.ProductVariantId)

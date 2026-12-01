@@ -40,6 +40,7 @@ from datetime import datetime
 from decimal import Decimal
 from typing import Any
 
+from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.core.status_labels import TRANSACTION_STATUS_LABELS, status_label
@@ -80,8 +81,9 @@ from app.schemas import (
 
 from .actor import ADMIN_ONLY, CUSTOMER_ONLY, STAFF_OR_ADMIN, Actor, has_role, require_role
 from .base import BaseService, utc_now
-from .exceptions import BusinessRuleError, ConflictError, NotFoundError, PaymentGatewayError
+from .exceptions import BusinessRuleError, ConflictError, NotFoundError, PaymentGatewayError, PermissionDeniedError
 from .order import PAYMENT_METHOD_COD, qr_payment_deadline
+from app.repositories.order_scope import order_is_responsible_to, order_responsible_staff_id
 from .ports import GatewayPaymentResult, GatewayRefundResult, PaymentGateway, QrPaymentRequest
 from .service_request import required_text
 from .user import NotificationService
@@ -567,6 +569,8 @@ class PaymentService(BaseService):
             raise BusinessRuleError(f"Loại đối soát không hợp lệ: {issue_type}", code="invalid_reconciliation_type")
         offset, limit = self._page_args(page, page_size)
         filters = {"status": status, "issue_type": issue_type, "order_id": order_id}
+        if actor.role != "Admin":
+            filters["assigned_staff_id"] = actor.user_id
         items = self.reconciliations.list_reconciliations(**filters, offset=offset, limit=limit)
         return PageResponse[PaymentReconciliationResponse](
             Items=[PaymentReconciliationResponse.model_validate(r) for r in items],
@@ -590,6 +594,11 @@ class PaymentService(BaseService):
             reconciliation = self.reconciliations.get_by_id_for_update(reconciliation_id)
             if reconciliation is None:
                 raise NotFoundError("Không tìm thấy bản ghi đối soát", code="reconciliation_not_found")
+            if actor.role != "Admin":
+                order = self.orders.get_by_id(reconciliation.OrderId) if reconciliation.OrderId else None
+                if order is None:
+                    raise NotFoundError("Không tìm thấy bản ghi đối soát", code="reconciliation_not_found")
+                self._require_order_scope(actor, order)
             if reconciliation.Status != RECONCILIATION_OPEN:
                 raise BusinessRuleError("Bản ghi đối soát đã được xử lý", code="reconciliation_already_resolved")
             reconciliation.Status = RECONCILIATION_RESOLVED
@@ -710,6 +719,7 @@ class PaymentService(BaseService):
         require_role(actor, *STAFF_OR_ADMIN)
         with self.transaction():
             order = self._lock_order(order_id)
+            self._require_order_scope(actor, order)
             if order.payment_method.Code != PAYMENT_METHOD_COD:
                 raise BusinessRuleError("Đơn không thanh toán khi nhận hàng (COD)", code="payment_method_not_cod")
             if order.OrderStatus not in COD_RECORDABLE_ORDER_STATUSES or order.PaymentStatus != PAYMENT_PAID:
@@ -771,6 +781,7 @@ class PaymentService(BaseService):
             )
         with self.transaction():
             order = self._lock_order(order_id)
+            self._require_order_scope(actor, order)
             if order.PaymentStatus not in (PAYMENT_PAID, PAYMENT_PARTIAL):
                 raise BusinessRuleError("Đơn hàng không ở trạng thái đã thanh toán", code="refund_not_allowed")
             payments = self._payments(order.OrderId, status=TX_SUCCESS)
@@ -840,6 +851,8 @@ class PaymentService(BaseService):
         require_role(actor, *STAFF_OR_ADMIN)
         offset, limit = self._page_args(page, page_size)
         filters = {"order_status": ORDER_CANCELLED, "payment_status": (PAYMENT_PAID, PAYMENT_PARTIAL)}
+        if actor.role != "Admin":
+            filters["assigned_staff_id"] = actor.user_id
         items = self.orders.list_orders(**filters, offset=offset, limit=limit)
         return PageResponse[AdminOrderResponse](
             Items=[AdminOrderResponse.model_validate(o) for o in items],
@@ -851,8 +864,10 @@ class PaymentService(BaseService):
     def list_refund_sources(self, actor: Actor, order_id: uuid.UUID) -> list[RefundSourceResponse]:
         """Staff/Admin xem các khoản Payment thành công của đơn và số còn có thể hoàn của từng khoản."""
         require_role(actor, *STAFF_OR_ADMIN)
-        if self.orders.get_by_id(order_id) is None:
+        order = self.orders.get_by_id(order_id)
+        if order is None:
             raise NotFoundError("Không tìm thấy đơn hàng", code="order_not_found")
+        self._require_order_scope(actor, order, read=True)
         refunded = self.transactions.sum_refunds_by_source(order_id, statuses=(TX_SUCCESS,))
         pending = self.transactions.sum_refunds_by_source(order_id, statuses=(TX_PENDING,))
         sources = []
@@ -927,8 +942,10 @@ class PaymentService(BaseService):
 
     def admin_list_order_transactions(self, actor: Actor, order_id: uuid.UUID) -> list[AdminPaymentTransactionResponse]:
         require_role(actor, *STAFF_OR_ADMIN)
-        if self.orders.get_by_id(order_id) is None:
+        order = self.orders.get_by_id(order_id)
+        if order is None:
             raise NotFoundError("Không tìm thấy đơn hàng", code="order_not_found")
+        self._require_order_scope(actor, order, read=True)
         return [AdminPaymentTransactionResponse.model_validate(t) for t in self.transactions.list_by_order(order_id)]
 
     def admin_list_transactions(
@@ -944,6 +961,8 @@ class PaymentService(BaseService):
         require_role(actor, *STAFF_OR_ADMIN)
         offset, limit = self._page_args(page, page_size)
         filters = {"status": status, "payment_method_id": payment_method_id, "transaction_type": transaction_type}
+        if actor.role != "Admin":
+            filters["assigned_staff_id"] = actor.user_id
         items = self.transactions.list_transactions(**filters, offset=offset, limit=limit)
         return PageResponse[AdminPaymentTransactionResponse](
             Items=[AdminPaymentTransactionResponse.model_validate(t) for t in items],
@@ -1154,16 +1173,34 @@ class PaymentService(BaseService):
     def _notify_staff_about(
         self, reference_type: str, reference_id: uuid.UUID | None, title: str, content: str
     ) -> None:
-        for role in STAFF_OR_ADMIN:
-            for user in self.users.list_users(role=role, account_status="Active"):
-                self.notifications.notify(
-                    user.UserId,
-                    title=title,
-                    content=content,
-                    notification_type=PAYMENT_NOTIFICATION_TYPE,
-                    reference_type=reference_type,
-                    reference_id=reference_id,
+        recipients = {
+            user.UserId: user
+            for user in self.users.list_users(role="Admin", account_status="Active")
+        }
+        if reference_type == "Order" and reference_id is not None:
+            order = self.orders.get_by_id(reference_id)
+            responsible_id = None
+            if order is not None:
+                responsible_id = self.session.scalar(
+                    select(order_responsible_staff_id()).where(Order.OrderId == reference_id)
                 )
+            if responsible_id is not None:
+                responsible = self.users.get_by_id(responsible_id)
+                if (responsible is not None and responsible.Role == "Staff" and responsible.AccountStatus == "Active"
+                        and not responsible.IsDeleted):
+                    recipients[responsible.UserId] = responsible
+        else:
+            for user in self.users.list_users(role="Staff", account_status="Active"):
+                recipients[user.UserId] = user
+        for user in recipients.values():
+            self.notifications.notify(
+                user.UserId,
+                title=title,
+                content=content,
+                notification_type=PAYMENT_NOTIFICATION_TYPE,
+                reference_type=reference_type,
+                reference_id=reference_id,
+            )
 
     def _require_gateway(self) -> PaymentGateway:
         if self.gateway is None:
@@ -1175,6 +1212,20 @@ class PaymentService(BaseService):
         if order is None:
             raise NotFoundError("Không tìm thấy đơn hàng", code="order_not_found")
         return order
+
+    def _require_order_scope(self, actor: Actor, order: Order, *, read: bool = False) -> None:
+        if actor.role == "Admin":
+            return
+        assigned_order_id = self.session.scalar(select(Order.OrderId).where(
+            Order.OrderId == order.OrderId,
+            order_is_responsible_to(actor.user_id),
+        ))
+        if assigned_order_id is not None:
+            return
+        if read:
+            raise NotFoundError("Không tìm thấy đơn hàng", code="order_not_found")
+        raise PermissionDeniedError("Chỉ nhân viên phụ trách hoặc quản trị viên được xử lý đơn này",
+                                    code="order_not_assigned_to_you")
 
     def _payments(self, order_id: uuid.UUID, *, status: str) -> list[PaymentTransaction]:
         return [t for t in self.transactions.list_by_order(order_id, status=status) if t.TransactionType == TX_PAYMENT]

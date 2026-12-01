@@ -3,6 +3,7 @@ import { Link, useLocation, useNavigate, useOutletContext, useParams, useSearchP
 import { ErrorState, LoadingState } from '../../components/shared/index.js'
 import { formatDate, formatDateTime, formatMoney } from '../../lib/format.js'
 import { paymentMethodLabel } from '../../lib/payment-methods.js'
+import useInternalAuth from '../../hooks/useInternalAuth.js'
 import historyDot from '../assets/order-history-dot.svg'
 import AdminTable from '../components/AdminTable.jsx'
 import OrderBadge from '../components/OrderBadge.jsx'
@@ -10,10 +11,11 @@ import { InternalNote, SerialRow } from '../components/OrderControls.jsx'
 import OrderProgress from '../components/OrderProgress.jsx'
 import OrderStatusModal from '../components/OrderStatusModal.jsx'
 import OrderPrepayment from '../components/OrderPrepayment.jsx'
-import { ProductButton } from '../components/ProductUi.jsx'
+import useAdminQuery from '../hooks/useAdminQuery.js'
+import { PRODUCT_CONTROL, ProductButton } from '../components/ProductUi.jsx'
 import useOrderWorkflow from '../hooks/useOrderWorkflow.js'
 import { canCancelOrder, orderHistoryActorLabel, orderListSearch, orderStatusLabel, paymentStatusLabel } from '../lib/orders.js'
-import { updateOrderNote } from '../services/orders.js'
+import { assignOrder, updateOrderNote } from '../services/orders.js'
 
 const CARD = 'min-w-0 rounded-[14px] border border-admin-border bg-white px-[18px] py-4'
 const TITLE = 'm-0 text-[15px] leading-[normal] font-semibold'
@@ -32,9 +34,16 @@ export default function OrderDetailPage() {
   const [params] = useSearchParams()
   const [extraOpen, setExtraOpen] = useState(false)
   const { onSubPage } = useOutletContext() ?? {}
+  const auth = useInternalAuth()
+  const isAdmin = auth.user?.Role === 'Admin'
   const workflow = useOrderWorkflow(orderId, null, statusDone)
   const { detail, order, payment, needsSerials, serials, serialItems, canUpdate, next, awaitingPayment, blocked, busy, error, notice, intent, write, choose, setNotice } = workflow
+  const staffQuery = useAdminQuery('/admin/users', { page: 1, page_size: 100, role: 'Staff', include_deleted: true }, isAdmin)
+  const [assignedStaffId, setAssignedStaffId] = useState('')
+  const [assignmentBusy, setAssignmentBusy] = useState(false)
+  const [assignmentError, setAssignmentError] = useState('')
   const zeroExchange = Boolean(order?.SourceReturnRequestId) && Number(order.TotalAmount) === 0
+  useEffect(() => { setAssignedStaffId(order?.AssignedStaffId ?? '') }, [order?.OrderId, order?.AssignedStaffId])
   useEffect(() => {
     onSubPage?.(order?.OrderCode ?? null)
     return () => onSubPage?.(null)
@@ -42,6 +51,19 @@ export default function OrderDetailPage() {
 
   function statusDone(message) { choose(null); setNotice(message); detail.refresh(); serials.refresh() }
   function back() { navigate(reportBack ?? '/admin/orders' + orderListSearch(params)) }
+  async function saveAssignment() {
+    setAssignmentBusy(true)
+    setAssignmentError('')
+    try {
+      await auth.withAccessToken((token) => assignOrder(token, orderId, { AssignedStaffId: assignedStaffId || null }))
+      setNotice('Đã cập nhật nhân viên phụ trách.')
+      detail.refresh()
+    } catch (failure) {
+      setAssignmentError(failure.message || 'Không thể cập nhật phân công.')
+    } finally {
+      setAssignmentBusy(false)
+    }
+  }
   const columns = [
     { key: 'ProductName', label: 'Sản phẩm', className: 'w-[49.7%]', render: (name, item) => <div className="min-w-0 break-words"><span className="font-medium">{name}</span><span className="mt-1 block text-[10px] text-admin-muted">{item.VariantInfo}</span><span className="mt-0.5 block text-[10px] break-all text-admin-muted">SKU: {item.Sku}</span>{Number(item.DiscountAmount) > 0 && <span className="mt-0.5 block text-[10px] text-admin-muted">Giảm: {formatMoney(item.DiscountAmount)}</span>}</div> },
     { key: 'Quantity', label: 'SL', className: 'w-[13.2%]' },
@@ -89,6 +111,24 @@ export default function OrderDetailPage() {
               {!next && <p className="m-0 text-xs text-admin-muted">{order.OrderStatus === 'Cancelled' ? 'Đơn hàng đã đóng.' : 'Đơn hàng đã hoàn tất.'}</p>}
             </> : <p className="m-0 text-xs text-admin-muted">Bạn có quyền xem đơn hàng.</p>}
           </section>
+          {isAdmin && order.OrderStatus === 'Pending' && <section aria-label="Phân công nhân viên" className={CARD + ' flex flex-col items-start gap-3'}>
+            <h3 className={TITLE}>Nhân viên phụ trách</h3>
+            {staffQuery.error ? <p className="m-0 text-xs text-red-700">Không tải được danh sách nhân viên: {staffQuery.error}</p> : <>
+              <label className="flex w-full flex-col gap-1.5 text-[11px] font-medium text-admin-muted" htmlFor="order-assignee">Phân công đơn hàng cho</label>
+              <select id="order-assignee" className={PRODUCT_CONTROL + ' h-10 w-full rounded-lg! px-3 text-xs!'} value={assignedStaffId} onChange={(event) => setAssignedStaffId(event.target.value)} disabled={staffQuery.loading || assignmentBusy}>
+                <option value="">Chưa phân công</option>
+                {assignedStaffId && !staffQuery.data?.Items?.some((staff) => staff.UserId === assignedStaffId) && <option value={assignedStaffId}>Tài khoản nhân viên không còn hoạt động</option>}
+                {(staffQuery.data?.Items ?? []).map((staff) => <option key={staff.UserId} value={staff.UserId} disabled={staff.IsDeleted || staff.AccountStatus !== 'Active'}>
+                  {staff.FullName}{staff.IsDeleted ? ' (đã ngừng hoạt động)' : staff.AccountStatus !== 'Active' ? ' (đang khóa)' : ''}
+                </option>)}
+              </select>
+              {assignmentError && <p role="alert" className="m-0 text-xs text-red-700">{assignmentError}</p>}
+              <ProductButton disabled={assignmentBusy || staffQuery.loading || assignedStaffId === (order.AssignedStaffId ?? '')} onClick={saveAssignment}>
+                {assignmentBusy ? 'Đang lưu…' : 'Lưu phân công'}
+              </ProductButton>
+            </>}
+            {staffQuery.error && <ProductButton secondary onClick={staffQuery.refresh}>Thử tải lại</ProductButton>}
+          </section>}
           <details className={CARD} open={extraOpen} onToggle={(event) => setExtraOpen(event.currentTarget.open)}><summary className="cursor-pointer text-xs font-semibold text-admin-blue">Giao hàng, thanh toán & ghi chú</summary><div className="mt-4 flex flex-col gap-4">
             <dl className="m-0 flex flex-col gap-4"><Info label="Địa chỉ giao hàng">{order.ShippingAddress}</Info><Info label="Ghi chú khách hàng">{order.CustomerNote}</Info><Info label="Thanh toán">{zeroExchange ? 'Đơn đổi 0đ · Đã chốt' : paymentStatusLabel(order.PaymentStatus)}</Info><Info label="Phương thức thanh toán">{zeroExchange ? 'Không cần thanh toán' : payment.loading ? 'Đang tải…' : paymentMethodLabel(payment.data) ?? 'Chưa tải được'}</Info>{order.CancelReason && <Info label="Lý do hủy">{order.CancelReason}</Info>}</dl>
             {payment.error && <ErrorState title="Chưa tải được phương thức thanh toán" message={payment.error} onRetry={payment.refresh} className="py-2" />}

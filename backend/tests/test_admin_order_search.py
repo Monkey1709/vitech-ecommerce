@@ -1,11 +1,15 @@
 """Real SQL repositories on isolated SQLite; never connects to the configured database."""
 from datetime import datetime, timezone
+import pytest
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from app.models import Notification, User
+from app.models import Notification, Order, OrderStatusHistory, User
 from app.repositories.order import OrderRepository
 from app.repositories.user import NotificationRepository
+from app.routers import orders
+from app.routers.dependencies import get_order_service
+from app.services.order import OrderService
 from tests.test_content_atomic import content  # isolated engine fixture, including UUID/time functions
 
 
@@ -85,3 +89,39 @@ def test_shared_resolution_updates_only_new_order_alerts_without_deleting_histor
         rows = {n.NotificationId: n for n in session.scalars(select(Notification))}
         assert len(rows) == 4
         assert [rows[id].IsRead for id in ids] == [True, True, False, False]
+
+
+@pytest.mark.parametrize('role', ['Admin', 'Staff'])
+@pytest.mark.parametrize('page_size', [5, 20])
+def test_order_list_and_dashboard_latest_orders_load_with_resolved_owners(content, role, page_size):
+    unassigned, assigned, legacy = seed_orders(content)
+    staff_id = content['staff'].UserId
+    admin = content['actor']['value']
+    with Session(content['engine']) as session:
+        session.get(Order, assigned.OrderId).AssignedStaffId = staff_id
+        session.get(Order, legacy.OrderId).AssignedStaffId = admin.user_id
+        session.get(Order, legacy.OrderId).OrderStatus = 'Confirmed'
+        session.add(OrderStatusHistory(OrderId=legacy.OrderId, OldStatus='Pending', NewStatus='Confirmed',
+            ChangedByUserId=staff_id, ChangedAt=datetime(2026, 10, 21, tzinfo=timezone.utc)))
+        session.commit()
+    app = content['client'].app
+    app.include_router(orders.admin_router)
+
+    def service():
+        with Session(content['engine']) as session:
+            yield OrderService(session)
+
+    app.dependency_overrides[get_order_service] = service
+    content['actor']['value'] = admin if role == 'Admin' else content['factory'].actor(content['staff'])
+    expected = {str(assigned.OrderId): str(staff_id), str(legacy.OrderId): str(staff_id)}
+    if role == 'Admin':
+        expected[str(unassigned.OrderId)] = None
+    response = content['client'].get('/admin/orders', params={'page': 1, 'page_size': page_size})
+    assert response.status_code == 200, response.text
+    data = response.json()
+    assert data['Total'] == len(expected)
+    assert data['Page'] == 1 and data['PageSize'] == page_size
+    assert {row['OrderId']: row['AssignedStaffId'] for row in data['Items']} == expected
+    empty = content['client'].get('/admin/orders', params={'keyword': 'NO-MATCH'})
+    assert empty.status_code == 200, empty.text
+    assert empty.json()['Items'] == [] and empty.json()['Total'] == 0

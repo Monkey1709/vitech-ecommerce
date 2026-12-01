@@ -5,12 +5,14 @@ not catalog prices or payment totals. Payments are checked with EXISTS so retrie
 or split payments cannot multiply sales. Shipping/refunds are outside this sales report.
 """
 from sqlalchemy import and_, case, exists, func, select
+from sqlalchemy.orm import aliased
 
 from app.models import (Brand, Category, Conversation, Order, OrderItem, PaymentTransaction,
     Product, ProductVariant, PurchaseOrderItem, PurchaseReceipt, PurchaseReceiptItem,
     ReturnRequest, StockAdjustment, Supplier, User, WarrantyRequest)
 
 from .chat import has_messages
+from .order_scope import order_is_responsible_to, order_responsible_staff_id
 
 
 class StatisticsReportRepository:
@@ -28,7 +30,7 @@ class StatisticsReportRepository:
         return case(*[(and_(column >= start, column < end), index)
                       for index, (start, end) in enumerate(intervals)], else_=-1)
 
-    def _order_conditions(self, start, end, **filters):
+    def _order_conditions(self, start, end, *, assigned_staff_id=None, **filters):
         conditions = [Order.OrderedAt >= start, Order.OrderedAt < end]
         product_filters = self._product_filters(**filters)
         if product_filters:
@@ -36,6 +38,8 @@ class StatisticsReportRepository:
                 .join(ProductVariant, ProductVariant.ProductVariantId == OrderItem.ProductVariantId)
                 .join(Product, Product.ProductId == ProductVariant.ProductId)
                 .where(OrderItem.OrderId == Order.OrderId, *product_filters)))
+        if assigned_staff_id is not None:
+            conditions.append(order_is_responsible_to(assigned_staff_id))
         return conditions
 
     def order_chart(self, start, end, intervals, **filters):
@@ -47,17 +51,20 @@ class StatisticsReportRepository:
         ).where(*self._order_conditions(start, end, **filters)).group_by(bucket).order_by(bucket)
         return self.session.execute(query).mappings().all()
 
-    def _sold_lines(self, *columns, start, end, **filters):
+    def _sold_lines(self, *columns, start, end, assigned_staff_id=None, **filters):
         """Read historical line amounts; EXISTS prevents duplicate payment joins."""
         successful_payment = exists().where(PaymentTransaction.OrderId == Order.OrderId,
             PaymentTransaction.TransactionType == 'Payment', PaymentTransaction.Status == 'Success')
-        return (select(*columns).select_from(OrderItem)
+        query = (select(*columns).select_from(OrderItem)
             .join(Order, Order.OrderId == OrderItem.OrderId)
             .join(ProductVariant, ProductVariant.ProductVariantId == OrderItem.ProductVariantId)
             .join(Product, Product.ProductId == ProductVariant.ProductId)
             .where(Order.OrderStatus.in_(('Delivered', 'Completed')),
                 Order.DeliveredAt >= start, Order.DeliveredAt < end,
                 successful_payment, *self._product_filters(**filters)))
+        if assigned_staff_id is not None:
+            query = query.where(order_is_responsible_to(assigned_staff_id))
+        return query
 
     @staticmethod
     def _sales_totals():
@@ -154,10 +161,13 @@ class StatisticsReportRepository:
         # Match the order-report cohort: placement date and current status, regardless of payment.
         conditions = [*self._order_conditions(start, end, **filters), Order.OrderStatus.in_(statuses)]
         total = int(self.session.scalar(select(func.count(Order.OrderId)).where(*conditions)) or 0)
+        customer = aliased(User, name='order_customer')
+        handler = aliased(User, name='order_handler')
         query = (select(Order.OrderId, Order.OrderCode, Order.OrderedAt,
-            func.coalesce(User.FullName, Order.ReceiverName).label('CustomerName'),
-            Order.TotalAmount, *columns).select_from(Order)
-            .outerjoin(User, User.UserId == Order.CustomerId).where(*conditions)
+            func.coalesce(customer.FullName, Order.ReceiverName).label('CustomerName'),
+            Order.TotalAmount, *columns, handler.FullName.label('AssignedStaffName')).select_from(Order)
+            .outerjoin(customer, customer.UserId == Order.CustomerId)
+            .outerjoin(handler, handler.UserId == order_responsible_staff_id()).where(*conditions)
             .order_by(Order.OrderedAt.desc(), Order.OrderId.desc()).offset(offset).limit(limit))
         return self.session.execute(query).mappings().all(), total
 
@@ -168,12 +178,15 @@ class StatisticsReportRepository:
             Order.OrderStatus == 'Cancelled').group_by(reason).order_by(count.desc(), reason).limit(10))
         return self.session.execute(query).mappings().all()
 
-    def workload(self):
+    def workload(self, *, assigned_staff_id=None):
         def count(model, *conditions):
             return select(func.count()).select_from(model).where(*conditions).scalar_subquery()
         # Same waiting queue as /admin/conversations/unassigned. No message bodies loaded.
+        pending_conditions = [Order.OrderStatus == 'Pending']
+        if assigned_staff_id is not None:
+            pending_conditions.append(order_is_responsible_to(assigned_staff_id))
         return self.session.execute(select(
-            count(Order, Order.OrderStatus == 'Pending').label('PendingOrders'),
+            count(Order, *pending_conditions).label('PendingOrders'),
             count(Conversation, Conversation.Status == 'Open', Conversation.Mode == 'Staff',
                 Conversation.AssignedStaffId.is_(None), has_messages()).label('WaitingChats'),
             count(ReturnRequest, ReturnRequest.Status == 'Pending').label('PendingReturns'),

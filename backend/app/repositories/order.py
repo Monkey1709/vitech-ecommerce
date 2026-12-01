@@ -7,13 +7,14 @@ import uuid
 from collections.abc import Sequence
 from datetime import datetime
 
-from sqlalchemy import or_, select
+from sqlalchemy import and_, or_, select
 from sqlalchemy.orm import joinedload, selectinload
 
 from app.models import Order, OrderItem, OrderStatusHistory, PaymentMethod, ProductVariant, ShippingMethod, User
 from app.models import ReturnRequest
 
 from .base import BaseRepository
+from .order_scope import order_has_no_responsible_staff, order_is_responsible_to, order_responsible_staff_id
 
 
 class ShippingMethodRepository(BaseRepository[ShippingMethod]):
@@ -35,6 +36,12 @@ class ShippingMethodRepository(BaseRepository[ShippingMethod]):
 
 class OrderRepository(BaseRepository[Order]):
     model = Order
+
+    def responsible_staff_ids(self, order_ids: Sequence[uuid.UUID]) -> dict[uuid.UUID, uuid.UUID | None]:
+        if not order_ids:
+            return {}
+        stmt = select(Order.OrderId, order_responsible_staff_id()).where(Order.OrderId.in_(order_ids))
+        return {order_id: staff_id for order_id, staff_id in self.session.execute(stmt)}
 
     def exchange_order(self, request_id: uuid.UUID, *, for_update: bool = False) -> Order | None:
         stmt = select(Order).where(Order.SourceReturnRequestId == request_id, Order.OrderStatus != "Cancelled")
@@ -86,6 +93,7 @@ class OrderRepository(BaseRepository[Order]):
         order_code_contains: str | None = None,
         keyword: str | None = None,
         product_id: uuid.UUID | None = None,
+        include_unassigned_pending: bool = False,
     ) -> list:
         conditions = []
         if keyword:
@@ -112,7 +120,14 @@ class OrderRepository(BaseRepository[Order]):
         if customer_id is not None:
             conditions.append(Order.CustomerId == customer_id)
         if assigned_staff_id is not None:
-            conditions.append(Order.AssignedStaffId == assigned_staff_id)
+            assigned = order_is_responsible_to(assigned_staff_id)
+            if include_unassigned_pending:
+                conditions.append(or_(
+                    assigned,
+                    and_(Order.OrderStatus == "Pending", order_has_no_responsible_staff()),
+                ))
+            else:
+                conditions.append(assigned)
         if isinstance(order_status, str):
             conditions.append(Order.OrderStatus == order_status)
         elif order_status:
@@ -141,6 +156,7 @@ class OrderRepository(BaseRepository[Order]):
         offset: int | None = None,
         limit: int | None = None,
         with_items: bool = False,
+        include_unassigned_pending: bool = False,
     ) -> list[Order]:
         """ordered_from bao gồm, ordered_to không bao gồm (khoảng [from, to)); order_status một hoặc nhiều giá trị.
 
@@ -156,6 +172,7 @@ class OrderRepository(BaseRepository[Order]):
             *self._filters(
                 customer_id, assigned_staff_id, order_status, payment_status, ordered_from, ordered_to, order_code_contains,
                 keyword=keyword, product_id=product_id,
+                include_unassigned_pending=include_unassigned_pending,
             ),
             order_by=(Order.OrderedAt.desc(), Order.OrderId),
             offset=offset,
@@ -175,11 +192,13 @@ class OrderRepository(BaseRepository[Order]):
         order_code_contains: str | None = None,
         keyword: str | None = None,
         product_id: uuid.UUID | None = None,
+        include_unassigned_pending: bool = False,
     ) -> int:
         return self.count(
             *self._filters(
                 customer_id, assigned_staff_id, order_status, payment_status, ordered_from, ordered_to, order_code_contains,
                 keyword=keyword, product_id=product_id,
+                include_unassigned_pending=include_unassigned_pending,
             )
         )
 

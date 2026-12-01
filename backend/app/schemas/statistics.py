@@ -162,6 +162,7 @@ class CancelledOrderItem(ResponseSchema):
     CustomerName: str
     TotalAmount: Decimal
     CancelReason: str | None
+    AssignedStaffName: str | None = None
 
 
 class CancelledOrdersResponse(ResponseSchema):
@@ -180,6 +181,7 @@ class DeliveredOrderItem(ResponseSchema):
     CustomerName: str
     TotalAmount: Decimal
     OrderStatus: Literal['Delivered', 'Completed']
+    AssignedStaffName: str | None = None
 
 
 class DeliveredOrdersResponse(ResponseSchema):

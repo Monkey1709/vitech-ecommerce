@@ -86,7 +86,8 @@ class StatisticsService(BaseService):
     def order_statistics(self, actor: Actor, date_from: date, date_to: date) -> OrderStatisticsResponse:
         """Số đơn đặt trong khoảng theo trạng thái (mọi trạng thái của enum, kể cả 0)."""
         period, start, end = self._period(actor, date_from, date_to)
-        counts = self.stats.count_orders_by_status(start, end)
+        assigned_staff_id = actor.user_id if actor.role != "Admin" else None
+        counts = self.stats.count_orders_by_status(start, end, assigned_staff_id=assigned_staff_id)
         by_status = {status: counts.get(status, 0) for status in ORDER_STATUSES}
         return OrderStatisticsResponse(
             Period=period,
@@ -100,7 +101,8 @@ class StatisticsService(BaseService):
 
     def revenue_statistics(self, actor: Actor, date_from: date, date_to: date) -> RevenueStatisticsResponse:
         period, start, end = self._period(actor, date_from, date_to)
-        totals = self.stats.revenue_totals(start, end)
+        assigned_staff_id = actor.user_id if actor.role != "Admin" else None
+        totals = self.stats.revenue_totals(start, end, assigned_staff_id=assigned_staff_id)
         return RevenueStatisticsResponse(
             Period=period,
             OrderCount=totals.order_count,
@@ -110,13 +112,16 @@ class StatisticsService(BaseService):
             RefundedAmount=totals.refunded,
             NetRevenue=totals.collected - totals.refunded,
             PendingRefundAmount=totals.pending_refund,
-            DeliveredWithoutConfirmedPayment=self.stats.count_delivered_without_payment(start, end),
+            DeliveredWithoutConfirmedPayment=self.stats.count_delivered_without_payment(
+                start, end, assigned_staff_id=assigned_staff_id
+            ),
             Limitations=list(REVENUE_LIMITATIONS),
         )
 
     def cogs_statistics(self, actor: Actor, date_from: date, date_to: date) -> CogsStatisticsResponse:
         period, start, end = self._period(actor, date_from, date_to)
-        totals = self.stats.cogs_totals(start, end)
+        assigned_staff_id = actor.user_id if actor.role != "Admin" else None
+        totals = self.stats.cogs_totals(start, end, assigned_staff_id=assigned_staff_id)
         complete = totals.lines_missing_cost == 0
         limitations = list(COGS_LIMITATIONS)
         if not complete:
@@ -141,12 +146,17 @@ class StatisticsService(BaseService):
         thứ hạng). Đơn hủy và đơn chưa giao không được tính.
         """
         _, start, end = self._period(actor, date_from, date_to)
+        assigned_staff_id = actor.user_id if actor.role != "Admin" else None
         if rank_by not in RANK_BY:
             raise BusinessRuleError("Chỉ xếp hạng theo quantity hoặc revenue", code="invalid_rank_by")
         if isinstance(limit, bool) or not isinstance(limit, int) or not 1 <= limit <= MAX_TOP_LIMIT:
             raise BusinessRuleError(f"limit phải từ 1 đến {MAX_TOP_LIMIT}", code="invalid_limit")
-        rows = self.stats.top_products(start, end, rank_by=rank_by, limit=limit)
-        returned = self.stats.returned_quantities(start, end, [row.product_variant_id for row in rows])
+        rows = self.stats.top_products(
+            start, end, rank_by=rank_by, limit=limit, assigned_staff_id=assigned_staff_id
+        )
+        returned = self.stats.returned_quantities(
+            start, end, [row.product_variant_id for row in rows], assigned_staff_id=assigned_staff_id
+        )
         return [
             TopProductResponse(
                 Rank=index,

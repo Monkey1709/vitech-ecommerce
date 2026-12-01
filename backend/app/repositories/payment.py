@@ -6,9 +6,10 @@ from decimal import Decimal
 
 from sqlalchemy import func, select
 
-from app.models import PaymentMethod, PaymentTransaction
+from app.models import Order, PaymentMethod, PaymentTransaction
 
 from .base import BaseRepository
+from .order_scope import order_is_responsible_to
 
 
 class PaymentMethodRepository(BaseRepository[PaymentMethod]):
@@ -56,7 +57,8 @@ class PaymentTransactionRepository(BaseRepository[PaymentTransaction]):
         )
         return {source_id: Decimal(total) for source_id, total in self.session.execute(stmt)}
 
-    def _filters(self, status: str | None, payment_method_id: uuid.UUID | None, transaction_type: str | None) -> list:
+    def _filters(self, status: str | None, payment_method_id: uuid.UUID | None, transaction_type: str | None,
+                 assigned_staff_id: uuid.UUID | None = None) -> list:
         conditions = []
         if status is not None:
             conditions.append(PaymentTransaction.Status == status)
@@ -64,6 +66,10 @@ class PaymentTransactionRepository(BaseRepository[PaymentTransaction]):
             conditions.append(PaymentTransaction.PaymentMethodId == payment_method_id)
         if transaction_type is not None:
             conditions.append(PaymentTransaction.TransactionType == transaction_type)
+        if assigned_staff_id is not None:
+            conditions.append(PaymentTransaction.OrderId.in_(
+                select(Order.OrderId).where(order_is_responsible_to(assigned_staff_id))
+            ))
         return conditions
 
     def list_transactions(
@@ -72,11 +78,12 @@ class PaymentTransactionRepository(BaseRepository[PaymentTransaction]):
         status: str | None = None,
         payment_method_id: uuid.UUID | None = None,
         transaction_type: str | None = None,
+        assigned_staff_id: uuid.UUID | None = None,
         offset: int | None = None,
         limit: int | None = None,
     ) -> list[PaymentTransaction]:
         return self.get_all(
-            *self._filters(status, payment_method_id, transaction_type),
+            *self._filters(status, payment_method_id, transaction_type, assigned_staff_id),
             order_by=(PaymentTransaction.CreatedAt.desc(), PaymentTransaction.PaymentTransactionId),
             offset=offset,
             limit=limit,
@@ -88,5 +95,6 @@ class PaymentTransactionRepository(BaseRepository[PaymentTransaction]):
         status: str | None = None,
         payment_method_id: uuid.UUID | None = None,
         transaction_type: str | None = None,
+        assigned_staff_id: uuid.UUID | None = None,
     ) -> int:
-        return self.count(*self._filters(status, payment_method_id, transaction_type))
+        return self.count(*self._filters(status, payment_method_id, transaction_type, assigned_staff_id))

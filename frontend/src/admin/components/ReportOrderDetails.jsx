@@ -16,6 +16,7 @@ export default function ReportOrderDetails({ kind, state, query, page, onPage, o
     { key: 'OrderedAt', label: 'Ngày đặt', className: 'w-[160px]', render: formatDateTime },
     ...(delivered ? [{ key: 'DeliveredAt', label: 'Ngày giao', className: 'w-[160px]', render: formatDateTime }] : []),
     { key: 'CustomerName', label: 'Khách hàng', className: 'w-[180px]' },
+    { key: 'AssignedStaffName', label: 'Người xử lý', className: 'w-[160px]', render: (name) => name || '—' },
     { key: 'TotalAmount', label: 'Giá trị đơn', className: 'w-[150px] text-right tabular-nums', render: formatMoney },
     delivered ? { key: 'OrderStatus', label: 'Trạng thái', render: (status) => formatStatus(status) }
       : { key: 'CancelReason', label: 'Lý do hủy', render: (reason) => <span className="whitespace-pre-wrap">{reason?.trim() || 'Không ghi lý do'}</span> },

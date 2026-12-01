@@ -145,11 +145,10 @@ class ExchangeService(BaseService):
             sales.notifications.notify(customer_id, title="Đã tạo đơn đổi trả",
                 content=f"Đơn {order.OrderCode}: {'không cần thanh toán' if due == 0 else f'cần thanh toán phần bù {due:,.0f}đ'}.",
                 notification_type="Order", reference_type="Order", reference_id=order.OrderId)
-            for role in ("Admin", "Staff"):
-                for operator in sales.users.list_users(role=role):
-                    sales.notifications.notify(operator.UserId, title="Đơn đổi trả mới chờ xác nhận",
-                        content=f"Đơn {order.OrderCode} từ phiếu {request.RequestCode}.", notification_type="NewOrder",
-                        action_url=f"/admin/orders/{order.OrderId}", reference_type="Order", reference_id=order.OrderId)
+            for operator in sales.users.list_users(role="Admin", account_status="Active"):
+                sales.notifications.notify(operator.UserId, title="Đơn đổi trả mới chờ phân công",
+                    content=f"Đơn {order.OrderCode} từ phiếu {request.RequestCode}.", notification_type="NewOrder",
+                    action_url=f"/admin/orders/{order.OrderId}", reference_type="Order", reference_id=order.OrderId)
             prefix = "Hệ thống tự động tạo" if changed_by is None else "Đã tạo"
             flow._history(request, changed_by, request.Status, request.Status,
                           f"{prefix} đơn đổi trả {order.OrderCode}, giá trị dùng đổi {credit:,.0f}đ, bù thêm {due:,.0f}đ.")

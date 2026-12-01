@@ -143,7 +143,6 @@ CUSTOMER_CANCELLABLE = (ORDER_PENDING,)
 # Staff/Admin hủy trước Delivered; sau Delivered dùng ReturnRequest.
 STAFF_CANCELLABLE = (ORDER_PENDING, ORDER_CONFIRMED, ORDER_PROCESSING, ORDER_SHIPPING)
 
-STAFF_ROLES = ("Staff", "Admin")
 ORDER_NOTIFICATION_TYPE = "Order"
 
 # Đơn thanh toán QR (không phải COD) hết hạn sau 15 phút tính từ Orders.OrderedAt nếu chưa thanh toán.
@@ -334,14 +333,13 @@ class OrderService(BaseService):
                 reference_id=order.OrderId,
             )
             total = f"{order.TotalAmount:,.0f}".replace(",", ".")
-            for role in STAFF_ROLES:
-                for operator in self.users.list_users(role=role):
-                    self.notifications.notify(
-                        operator.UserId, title="Đơn hàng mới chờ xác nhận",
-                        content=f"Đơn hàng {order.OrderCode} vừa được đặt, tổng {total}đ ({payment.Name}), chờ xác nhận.",
-                        notification_type="NewOrder", action_url=f"/admin/orders/{order.OrderId}",
-                        reference_type="Order", reference_id=order.OrderId,
-                    )
+            for operator in self.users.list_users(role="Admin", account_status="Active"):
+                self.notifications.notify(
+                    operator.UserId, title="Đơn hàng mới chờ phân công",
+                    content=f"Đơn hàng {order.OrderCode} vừa được đặt, tổng {total}đ ({payment.Name}), chờ phân công.",
+                    notification_type="NewOrder", action_url=f"/admin/orders/{order.OrderId}",
+                    reference_type="Order", reference_id=order.OrderId,
+                )
             self.orders.flush()
             return OrderDetailResponse.model_validate(self.orders.get_detail(order.OrderId))
 
@@ -476,6 +474,7 @@ class OrderService(BaseService):
         filters = {
             "customer_id": customer_id,
             "assigned_staff_id": assigned_staff_id,
+            "include_unassigned_pending": False,
             "order_status": order_status,
             "payment_status": payment_status,
             "ordered_from": ordered_from,
@@ -483,12 +482,16 @@ class OrderService(BaseService):
             "order_code_contains": order_code.strip() if order_code and order_code.strip() else None,
             "keyword": keyword.strip() if keyword and keyword.strip() else None,
         }
+        if actor.role != "Admin":
+            # Staff see only orders assigned to them; client filters never define authorization scope.
+            filters["assigned_staff_id"] = actor.user_id
+            filters["include_unassigned_pending"] = False
         orders = self.orders.list_orders(**filters, offset=offset, limit=limit)
-        first_confirmers = self.histories.first_confirmers([order.OrderId for order in orders])
+        responsible_ids = self.orders.responsible_staff_ids([order.OrderId for order in orders])
         items = []
         for order in orders:
             response = AdminOrderResponse.model_validate(order)
-            response.AssignedStaffId = first_confirmers.get(order.OrderId, response.AssignedStaffId)
+            response.AssignedStaffId = responsible_ids.get(order.OrderId)
             items.append(response)
         return PageResponse[AdminOrderResponse](
             Items=items,
@@ -502,12 +505,17 @@ class OrderService(BaseService):
         order = self.orders.get_detail(order_id)
         if order is None:
             raise NotFoundError("Không tìm thấy đơn hàng", code="order_not_found")
-        return AdminOrderDetailResponse.model_validate(order)
+        self._require_order_read_access(actor, order)
+        response = AdminOrderDetailResponse.model_validate(order)
+        response.AssignedStaffId = self._initial_order_operator_id(order)
+        return response
 
     def admin_get_order_status_history(self, actor: Actor, order_id: uuid.UUID) -> list[AdminOrderStatusHistoryResponse]:
         require_role(actor, *STAFF_OR_ADMIN)
-        if self.orders.get_by_id(order_id) is None:
+        order = self.orders.get_by_id(order_id)
+        if order is None:
             raise NotFoundError("Không tìm thấy đơn hàng", code="order_not_found")
+        self._require_order_read_access(actor, order)
         return [AdminOrderStatusHistoryResponse.model_validate(h) for h in self.histories.list_by_order(order_id)]
 
     def get_order_cogs(self, actor: Actor, order_id: uuid.UUID) -> Decimal:
@@ -618,15 +626,40 @@ class OrderService(BaseService):
             if order is None:
                 raise NotFoundError("Không tìm thấy đơn hàng", code="order_not_found")
             values = data.model_dump(exclude_unset=True)
+            assignment_requested = "AssignedStaffId" in values
+            requested_assignee = values.pop("AssignedStaffId", order.AssignedStaffId)
+            if assignment_requested:
+                require_role(actor, *ADMIN_ONLY)
+                if order.OrderStatus != ORDER_PENDING or self._initial_order_operator_id(order) is not None:
+                    raise BusinessRuleError("Chỉ được phân công đơn hàng đang chờ xác nhận",
+                                            code="order_assignment_only_pending")
+                if requested_assignee is not None:
+                    staff = self.users.get_by_id(requested_assignee)
+                    if (staff is None or staff.Role != "Staff" or staff.AccountStatus != "Active"
+                            or staff.IsDeleted):
+                        raise BusinessRuleError("Nhân viên được chọn không hoạt động hoặc không hợp lệ",
+                                                code="order_assignee_invalid")
+                changed_assignment = requested_assignee != order.AssignedStaffId
+                order.AssignedStaffId = requested_assignee
+            else:
+                changed_assignment = False
             self._require_order_operator(actor, order)
             self._restore_order_operator_from_history(order)
-            requested_assignee = values.pop("AssignedStaffId", order.AssignedStaffId)
-            if requested_assignee != order.AssignedStaffId:
-                raise BusinessRuleError("Người phụ trách được ghi nhận khi xác nhận đơn, không được thay đổi",
-                                        code="order_assignment_read_only")
             self.orders.update(order, values)
+            if changed_assignment and requested_assignee is not None:
+                self.notifications.notify(
+                    requested_assignee,
+                    title="Đơn hàng được phân công cho bạn",
+                    content=f"Đơn hàng {order.OrderCode} đã được giao cho bạn xử lý.",
+                    notification_type=ORDER_NOTIFICATION_TYPE,
+                    action_url=f"/admin/orders/{order.OrderId}",
+                    reference_type="Order",
+                    reference_id=order.OrderId,
+                )
             self.orders.flush()
-            return AdminOrderDetailResponse.model_validate(self.orders.get_detail(order_id))
+            response = AdminOrderDetailResponse.model_validate(self.orders.get_detail(order_id))
+            response.AssignedStaffId = self._initial_order_operator_id(order)
+            return response
 
     # ==================================================================
     # Serial/IMEI: tự gán khi xác nhận, chỉ đọc ở các API nội bộ
@@ -634,8 +667,10 @@ class OrderService(BaseService):
 
     def get_order_serials(self, actor: Actor, order_id: uuid.UUID) -> list[OrderItemSerialsResponse]:
         require_role(actor, *STAFF_OR_ADMIN)
-        if self.orders.get_by_id(order_id) is None:
+        order = self.orders.get_by_id(order_id)
+        if order is None:
             raise NotFoundError("Không tìm thấy đơn hàng", code="order_not_found")
+        self._require_order_read_access(actor, order)
         return self._serial_summary(order_id)
 
     def assign_order_serials(
@@ -699,10 +734,13 @@ class OrderService(BaseService):
         if status is not None and status not in SHIPMENT_RETURN_STATUSES:
             raise BusinessRuleError("Trạng thái hồ sơ không hợp lệ", code="invalid_shipment_return_status")
         offset, limit = self._page_args(page, page_size)
-        items = self.shipment_returns.list_returns(status=status, offset=offset, limit=limit)
+        assigned_staff_id = actor.user_id if actor.role != "Admin" else None
+        items = self.shipment_returns.list_returns(
+            status=status, assigned_staff_id=assigned_staff_id, offset=offset, limit=limit
+        )
         return PageResponse[ShipmentReturnResponse](
             Items=[ShipmentReturnResponse.model_validate(r) for r in items],
-            Total=self.shipment_returns.count_returns(status=status),
+            Total=self.shipment_returns.count_returns(status=status, assigned_staff_id=assigned_staff_id),
             Page=page,
             PageSize=page_size,
         )
@@ -712,6 +750,10 @@ class OrderService(BaseService):
         record = self.shipment_returns.get_by_order(order_id)
         if record is None:
             raise NotFoundError("Không có hồ sơ hàng hoàn kho cho đơn này", code="shipment_return_not_found")
+        order = self.orders.get_by_id(order_id)
+        if order is None:
+            raise NotFoundError("Không có hồ sơ hàng hoàn kho cho đơn này", code="shipment_return_not_found")
+        self._require_order_read_access(actor, order)
         return ShipmentReturnResponse.model_validate(record)
 
     def receive_shipment_return(
@@ -741,6 +783,7 @@ class OrderService(BaseService):
             order = self.orders.get_by_id_for_update(order_id)
             if order is None:
                 raise NotFoundError("Không tìm thấy đơn hàng", code="order_not_found")
+            self._require_order_operator(actor, order)
             record = self.shipment_returns.get_by_order_for_update(order_id)
             if record is None:
                 raise NotFoundError("Không có hồ sơ hàng hoàn kho cho đơn này", code="shipment_return_not_found")
@@ -1017,16 +1060,25 @@ class OrderService(BaseService):
 
     def _notify_staff(self, order: Order, title: str, content: str) -> None:
         """Thông báo về một đơn hàng cho mọi Staff/Admin đang hoạt động."""
-        for role in STAFF_ROLES:
-            for user in self.users.list_users(role=role, account_status="Active"):
-                self.notifications.notify(
-                    user.UserId,
-                    title=title,
-                    content=content,
-                    notification_type=ORDER_NOTIFICATION_TYPE,
-                    reference_type="Order",
-                    reference_id=order.OrderId,
-                )
+        recipients = {
+            user.UserId: user
+            for user in self.users.list_users(role="Admin", account_status="Active")
+        }
+        responsible_id = self._initial_order_operator_id(order)
+        if responsible_id is not None:
+            responsible = self.users.get_by_id(responsible_id)
+            if (responsible is not None and responsible.Role == "Staff" and responsible.AccountStatus == "Active"
+                    and not responsible.IsDeleted):
+                recipients[responsible.UserId] = responsible
+        for user in recipients.values():
+            self.notifications.notify(
+                user.UserId,
+                title=title,
+                content=content,
+                notification_type=ORDER_NOTIFICATION_TYPE,
+                reference_type="Order",
+                reference_id=order.OrderId,
+            )
 
     def _is_cod(self, order: Order) -> bool:
         # Theo khóa ngoại PaymentMethodId (session.get: dùng bản đã nạp nếu có), không phụ thuộc quan hệ đã được nạp.
@@ -1086,10 +1138,15 @@ class OrderService(BaseService):
             raise BusinessRuleError("Đơn hàng chưa thanh toán đủ khoản trả trước 20%", code="order_prepayment_required")
 
     def _initial_order_operator_id(self, order: Order) -> uuid.UUID | None:
-        """Use the first Pending → Confirmed actor as owner for rows from the old takeover behavior."""
+        """Resolve the first confirmer, preserving an explicit Staff assignment made while Pending."""
         for history in self.histories.list_by_order(order.OrderId):
             if (history.OldStatus == ORDER_PENDING and history.NewStatus == ORDER_CONFIRMED
                     and history.ChangedByUserId is not None):
+                first_operator = self.users.get_by_id(history.ChangedByUserId)
+                if first_operator is not None and first_operator.Role == "Admin" and order.AssignedStaffId is not None:
+                    assignee = self.users.get_by_id(order.AssignedStaffId)
+                    if assignee is not None and assignee.Role == "Staff":
+                        return assignee.UserId
                 return history.ChangedByUserId
         return order.AssignedStaffId
 
@@ -1100,15 +1157,22 @@ class OrderService(BaseService):
             order.AssignedStaffId = initial_operator_id
 
     def _require_order_operator(self, actor: Actor, order: Order) -> None:
-        if actor.role == "Admin":
-            return
-        initial_operator_id = self._initial_order_operator_id(order)
-        if initial_operator_id == actor.user_id:
-            return
-        if order.OrderStatus == ORDER_PENDING and initial_operator_id is None:
+        if self._can_access_order(actor, order):
             return
         raise PermissionDeniedError("Chỉ nhân viên phụ trách hoặc quản trị viên được xử lý đơn này",
                                     code="order_not_assigned_to_you")
+
+    def _require_order_read_access(self, actor: Actor, order: Order) -> None:
+        if self._can_access_order(actor, order):
+            return
+        # Return 404 for inaccessible orders so the endpoint does not confirm their existence.
+        raise NotFoundError("Không tìm thấy đơn hàng", code="order_not_found")
+
+    def _can_access_order(self, actor: Actor, order: Order) -> bool:
+        if actor.role == "Admin":
+            return True
+        responsible_id = self._initial_order_operator_id(order)
+        return responsible_id == actor.user_id
 
     def _ensure_no_open_returns(self, order: Order) -> None:
         """Retired completion rule, retained for consultation; not called by the active delivery workflow."""

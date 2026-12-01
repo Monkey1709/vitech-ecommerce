@@ -58,7 +58,11 @@ class StatisticsReportService(BaseService):
 
     def workload(self, actor):
         require_role(actor, *STAFF_OR_ADMIN)
-        return DashboardWorkload(**self.reports.workload())
+        return DashboardWorkload(**self.reports.workload(assigned_staff_id=self._staff_scope(actor)))
+
+    @staticmethod
+    def _staff_scope(actor):
+        return actor.user_id if actor.role != "Admin" else None
 
     def purchases(self, actor, date_from, date_to, *, supplier_id=None, category_id=None,
                   brand_id=None, product_id=None, page=1, page_size=10):
@@ -95,7 +99,8 @@ class StatisticsReportService(BaseService):
         offset, limit = self._page_args(page, page_size)
         buckets = report_buckets(date_from, date_to)
         intervals = [statistics_period(first, last) for first, last, _ in buckets]
-        filters = dict(category_id=category_id, brand_id=brand_id, product_id=product_id)
+        filters = dict(category_id=category_id, brand_id=brand_id, product_id=product_id,
+                        assigned_staff_id=self._staff_scope(actor))
         raw = (self.reports.sales_chart if kind == 'revenue' else self.reports.order_chart)(start, end, intervals, **filters)
         values = {row['Bucket']: row for row in raw}
         chart = []
@@ -154,7 +159,8 @@ class StatisticsReportService(BaseService):
         period, start, end = self._period(actor, date_from, date_to)
         offset, limit = self._page_args(page, page_size)
         rows, total = self.reports.cancelled_orders(start, end, offset=offset, limit=limit,
-            category_id=category_id, brand_id=brand_id, product_id=product_id)
+            category_id=category_id, brand_id=brand_id, product_id=product_id,
+            assigned_staff_id=self._staff_scope(actor))
         return CancelledOrdersResponse(Period=period, Items=[CancelledOrderItem(**row) for row in rows],
             Total=total, Page=page, PageSize=page_size)
 
@@ -163,7 +169,8 @@ class StatisticsReportService(BaseService):
         period, start, end = self._period(actor, date_from, date_to)
         offset, limit = self._page_args(page, page_size)
         rows, total = self.reports.delivered_orders(start, end, offset=offset, limit=limit,
-            category_id=category_id, brand_id=brand_id, product_id=product_id)
+            category_id=category_id, brand_id=brand_id, product_id=product_id,
+            assigned_staff_id=self._staff_scope(actor))
         return DeliveredOrdersResponse(Period=period, Items=[DeliveredOrderItem(**row) for row in rows],
             Total=total, Page=page, PageSize=page_size)
 
@@ -171,7 +178,8 @@ class StatisticsReportService(BaseService):
         period, start, end = self._period(actor, date_from, date_to)
         offset, limit = self._page_args(page, page_size)
         rows, total = self.reports.sales_lines(start, end, offset=offset, limit=limit,
-            product_id=product_id, category_id=category_id, brand_id=brand_id, variant_id=variant_id)
+            product_id=product_id, category_id=category_id, brand_id=brand_id, variant_id=variant_id,
+            assigned_staff_id=self._staff_scope(actor))
         items = []
         for row in rows:
             cost = row['UnitCost'] * row['Quantity'] if row['UnitCost'] > 0 else None

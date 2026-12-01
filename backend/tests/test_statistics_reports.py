@@ -11,7 +11,7 @@ from sqlalchemy.orm import Session
 from sqlalchemy.pool import StaticPool
 
 from app.core.dependencies import get_current_actor
-from app.models import (Base, Brand, Category, Conversation, Message, Order, OrderItem, PaymentTransaction,
+from app.models import (Base, Brand, Category, Conversation, Message, Order, OrderItem, OrderStatusHistory, PaymentTransaction,
     Product, ProductVariant, PurchaseOrder, PurchaseOrderItem, PurchaseReceipt, PurchaseReceiptItem,
     Supplier, StockAdjustment, ReturnRequest, User, WarrantyRequest)
 from app.routers.errors import service_error_handler
@@ -25,7 +25,7 @@ from tests.fakes import Factory, InMemoryDB
 def reports(request):
     engine = create_engine('sqlite+pysqlite:///:memory:', poolclass=StaticPool, connect_args={'check_same_thread': False})
     metadata = MetaData()
-    models = (User, Category, Brand, Product, ProductVariant, Order, OrderItem, PaymentTransaction,
+    models = (User, Category, Brand, Product, ProductVariant, Order, OrderItem, OrderStatusHistory, PaymentTransaction,
               Conversation, Message, ReturnRequest, WarrantyRequest, Supplier, PurchaseOrder, PurchaseOrderItem,
               PurchaseReceipt, PurchaseReceiptItem, StockAdjustment)
     for table in Base.metadata.tables.values():
@@ -61,6 +61,7 @@ def reports(request):
     f.payment(delivered, amount='45', gateway_code='PAY-2')
     cancelled = f.order(customer, qr, status='Cancelled', lines=((first, 1), (sibling, 1), (other, 1)), ordered_at=time)
     pending = f.order(customer, qr, lines=((first, 1),), ordered_at=time)
+    pending.AssignedStaffId = staff.UserId
     unpaid = f.order(customer, qr, status='Completed', lines=((other, 1),), ordered_at=time)
     unpaid.DeliveredAt = time
     f.payment(unpaid, status='Failed', gateway_code='PAY-FAILED')
@@ -351,7 +352,9 @@ def test_cancelled_order_details_match_report_filters_without_duplicate_skus(rep
             assert all(sql.lstrip().upper().startswith('SELECT') for sql in statements)
             if details['Total']:
                 [row] = details['Items']
-                assert set(row) == {'OrderId', 'OrderCode', 'OrderedAt', 'CustomerName', 'TotalAmount', 'CancelReason'}
+                assert set(row) == {'OrderId', 'OrderCode', 'OrderedAt', 'CustomerName', 'TotalAmount', 'CancelReason',
+                                   'AssignedStaffName'}
+                assert row['AssignedStaffName'] == 'User 2'
                 assert row['CustomerName'] == 'User 1'
                 assert row['CancelReason'] == 'Đổi nhu cầu mua hàng'
                 assert Decimal(row['TotalAmount']) == Decimal('380')  # whole order, including shipping
@@ -409,7 +412,8 @@ def test_delivered_details_match_order_summary_including_unpaid_completed_orders
             assert all(sql.lstrip().upper().startswith('SELECT') for sql in statements)
             for row in details['Items']:
                 assert set(row) == {'OrderId', 'OrderCode', 'OrderedAt', 'DeliveredAt',
-                                   'CustomerName', 'TotalAmount', 'OrderStatus'}
+                                   'CustomerName', 'TotalAmount', 'OrderStatus', 'AssignedStaffName'}
+                assert row['AssignedStaffName'] == 'User 2'
                 assert row['CustomerName'] == 'User 1'
                 assert row['OrderStatus'] in ('Delivered', 'Completed')
             if filters == {'product_id': str(first.ProductId)}:
