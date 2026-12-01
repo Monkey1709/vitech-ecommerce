@@ -71,7 +71,7 @@ Tất cả endpoint chỉ đọc, yêu cầu Staff/Admin. Schema response không
 
 Admin xem báo cáo trên toàn bộ đơn hàng và có thể lọc theo nhân viên phụ trách ở các chức năng quản lý đơn. Staff chỉ xem số liệu và chi tiết được tính từ các đơn do tài khoản đó phụ trách. Phạm vi này áp dụng đồng nhất cho biểu đồ, tóm tắt, phân trang, danh sách đơn đã giao/đã hủy, doanh số, doanh thu, giá vốn và sản phẩm bán chạy; các API thống kê cũ cũng lọc theo cùng quy tắc.
 
-Đơn `Pending` chưa có người phụ trách có thể xuất hiện trong hàng đợi để Staff tiếp nhận, nhưng không được tính vào báo cáo cá nhân trước khi được nhận. Backend lấy định danh từ phiên đăng nhập, không tin bộ lọc nhân viên do client gửi.
+Đơn `Pending` chưa có người phụ trách gửi thông báo cho mọi Staff/Admin đang hoạt động. Bấm trực tiếp vào thông báo để nhận và mở chi tiết đơn, không có nút nhận đơn riêng. Khi đơn có người nhận, thông báo được ẩn khỏi danh sách và bộ đếm của những người còn lại, kể cả mục đã đọc. Staff chỉ thấy đơn đã nhận trong danh sách và báo cáo cá nhân. Đánh dấu thông báo đã đọc không nhận đơn, và không có phân công thủ công. Backend lấy định danh từ phiên đăng nhập, không tin bộ lọc nhân viên do client gửi.
 
 ## Xác minh
 

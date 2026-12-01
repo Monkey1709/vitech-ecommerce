@@ -100,7 +100,7 @@ Approved là duyệt kế hoạch, chưa cộng kho. Mỗi lần nhận thực t
 | Bảo hành/đổi trả | Số ngày đổi trả, điều kiện áp dụng, số lượng trả một phần, serial và hàng đổi; không tự chọn 7/14/30 ngày. |
 | Hoàn tiền | Staff và Admin thực hiện (quyết định 09/10/2026). Còn cần: COD hoàn theo cách nào; công thức sau khuyến mãi, phí vận chuyển và thiệt hại. |
 | Thống kê | Trạng thái/ngày ghi doanh thu, doanh thu gộp/ròng, khoản hoàn và nguồn giá vốn. Doanh thu theo nhà cung cấp cần nguồn truy xuất lô hàng, schema hiện chưa thể gán chính xác mọi hàng bán. |
-| Phạm vi Staff | Staff chỉ xem và quản lý đơn được phân công cho mình; Admin xem toàn bộ. Đơn `Pending` chưa phân công chỉ hiển thị với Admin, người có thể phân công cho tài khoản Staff đang hoạt động. Báo cáo Staff chỉ tổng hợp đơn thuộc phạm vi được giao. Staff vẫn xem phiếu (B3.17) và lịch sử nhập (B3.18). |
+| Phạm vi Staff | Đơn mới thông báo cho mọi Staff/Admin đang hoạt động; bấm trực tiếp vào thông báo để nhận và mở đơn, không có nút nhận riêng hoặc phân công thủ công. Sau khi có người nhận, thông báo được ẩn với những người còn lại. Staff chỉ xem và quản lý đơn mình đã nhận; Admin xem toàn bộ. Đơn chưa nhận chỉ được Staff tiếp nhận qua thông báo, chưa có trong danh sách hoặc báo cáo cá nhân. Staff vẫn xem phiếu (B3.17) và lịch sử nhập (B3.18). |
 | Nội dung | Staff đăng trực tiếp hay cần duyệt; sửa bài/banner của người khác, lịch hiển thị và quyền khôi phục. |
 | Phân quyền nghiệp vụ | Router từng nghiệp vụ kiểm tra quyền và phạm vi bản ghi của Customer/Staff/Admin. Chat người thật do Staff và Admin nhận/trả lời; quyền chưa đủ quy tắc không tự mở. |
 

@@ -29,3 +29,11 @@ Các sự kiện lịch sử trạng thái vẫn lưu người thực hiện th�
 Điều chỉnh này thay thế quy tắc hàng chờ đơn `Pending` chưa phân công ở trên. Staff chỉ được xem danh sách, chi tiết, lịch sử, serial/IMEI, thanh toán và hồ sơ hoàn kho của đơn có người phụ trách là chính tài khoản đó. Đơn chưa phân công chỉ hiển thị cho Admin.
 
 Admin phân công hoặc đổi nhân viên cho đơn đang `Pending` từ trang chi tiết đơn. Chỉ tài khoản Staff đang hoạt động được nhận phân công. Khi phân công thành công, nhân viên được giao nhận thông báo; các Staff khác không nhận thông báo đơn mới. Staff không được tự nhận đơn chưa phân công. Nếu Admin xử lý bước trạng thái đầu tiên cho đơn đã được phân công, người nhận phân công vẫn là người phụ trách và tiếp tục thấy đơn đó.
+
+## Điều chỉnh tiếp 01/12/2026 — ai tiếp nhận trước xử lý đơn
+
+Điều chỉnh này thay thế việc Admin phân công thủ công ở trên. Đơn mới, kể cả đơn đổi trả mới tạo, gửi thông báo cho mọi Staff/Admin đang hoạt động. Bấm trực tiếp vào thông báo để nhận đơn qua `POST /admin/orders/{order_id}/claim` rồi mở chi tiết; không có nút nhận đơn riêng. Backend khóa và nạp lại dòng đơn trước khi kiểm tra người phụ trách; ghi nhận người nhận, lịch sử tiếp nhận và đánh dấu các thông báo đơn mới đã xử lý trong cùng transaction. Hai người nhận cùng lúc chỉ có một người thành công; yêu cầu của người khác trả 409 `order_already_claimed`. Người đã nhận gửi lại yêu cầu không tạo thêm lần nhận hoặc đổi người phụ trách.
+
+Nhận đơn không xác nhận thanh toán hay đổi trạng thái đơn: đơn chưa thanh toán vẫn nhận được nhưng phải đáp ứng điều kiện thanh toán khi xác nhận. Đánh dấu thông báo đã đọc không nhận đơn. Staff chỉ xem danh sách, chi tiết và báo cáo của đơn mình đã nhận; Admin xem tất cả. Endpoint cập nhật ghi chú không nhận `AssignedStaffId`; không có chuyển hoặc phân công đơn thủ công. Giữ nguyên dữ liệu người phụ trách của các đơn đã được tiếp nhận trước thay đổi này.
+
+Thông báo đơn đã có người nhận bị ẩn với tất cả người nhận khác, kể cả Admin và cả mục đã đọc, đồng nhất giữa danh sách, phân trang, bộ đếm và API đánh dấu đã đọc. Bản ghi thông báo vẫn được giữ trong database; lịch sử của chính người nhận vẫn hiển thị. Đơn đã hủy chưa có người nhận không tiếp tục hiện thông báo mời xử lý. Giao diện tự kiểm tra lại mỗi 5 giây khi đang mở danh sách, mỗi 15 giây ở nền, và khi lấy lại focus.

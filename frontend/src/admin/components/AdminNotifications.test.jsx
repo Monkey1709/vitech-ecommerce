@@ -6,8 +6,9 @@ import { makeAuth } from '../../test/auth.js'
 import { adminRoutes } from '../routes/index.jsx'
 import AdminNotifications from './AdminNotifications.jsx'
 
-const api = vi.hoisted(() => ({ getAdminData: vi.fn(), markNotificationRead: vi.fn(), markAllNotificationsRead: vi.fn() }))
+const api = vi.hoisted(() => ({ getAdminData: vi.fn(), markNotificationRead: vi.fn(), markAllNotificationsRead: vi.fn(), claimOrder: vi.fn() }))
 vi.mock('../../services/api/admin.js', () => ({ ...api, getDashboardStock: async () => ({ Items: [], Total: 0 }), getRevenueSeries: async () => [] }))
+vi.mock('../services/orders.js', async (importOriginal) => ({ ...await importOriginal(), claimOrder: api.claimOrder }))
 const ids = ['11111111-1111-4111-8111-111111111111', '22222222-2222-4222-8222-222222222222']
 const parent = { ProductId: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa', Name: 'Điện thoại cùng sản phẩm', Status: 'Active', Category: { Name: 'Điện thoại' }, Brand: { Name: 'VIETECH' }, Description: null, WarrantyMonths: 12, Images: [] }
 let notifications, variants, unavailable
@@ -27,23 +28,56 @@ beforeEach(() => {
     throw new Error('Không tìm thấy sản phẩm.')
   })
   api.markNotificationRead.mockImplementation(async (_, id) => { notifications.find((n) => n.NotificationId === id).IsRead = true })
+  api.claimOrder.mockImplementation(async (_, id) => { notifications.filter(note => note.ReferenceId === id).forEach(note => { note.IsRead = true }); return {} })
 })
 
-test.each(['Staff', 'Admin'])('%s opens a new order directly and its dot clears after acknowledgement', async (role) => {
+test.each(['Staff', 'Admin'])('%s opens a new order by clicking its notification without a receive button', async (role) => {
   notifications = [{ ...alert(0), Title: 'Đơn hàng mới chờ xác nhận', NotificationType: 'NewOrder',
     ReferenceType: 'Order', ReferenceId: ids[0], ActionUrl: '/admin/orders/' + ids[0] }]
   const router = createMemoryRouter([
     { path: '/', element: <AdminNotifications /> },
     { path: '/admin/orders/:orderId', element: <><AdminNotifications /><p>Chi tiết đúng đơn</p></> },
   ])
-  render(<AuthContext.Provider value={makeAuth({ role, permissions: ['orders:view'] })}><RouterProvider router={router} /></AuthContext.Provider>)
+  render(<AuthContext.Provider value={makeAuth({ role, permissions: ['orders:view', 'orders:update'] })}><RouterProvider router={router} /></AuthContext.Provider>)
   await screen.findByText('1 thông báo chưa đọc')
   fireEvent.click(await screen.findByRole('button', { name: 'Thông báo' }))
+  expect(screen.queryByRole('button', { name: 'Xử lý đơn' })).not.toBeInTheDocument()
+  expect(api.claimOrder).not.toHaveBeenCalled()
   fireEvent.click(await screen.findByRole('link', { name: 'Mở thông báo: Đơn hàng mới chờ xác nhận' }))
   await screen.findByText('Chi tiết đúng đơn')
   expect(router.state.location.pathname).toBe('/admin/orders/' + ids[0])
-  await waitFor(() => expect(api.markNotificationRead).toHaveBeenCalledWith('access-for-test', 'n0'))
+  expect(api.claimOrder).toHaveBeenCalledWith('access-for-test', ids[0])
+  expect(api.markNotificationRead).not.toHaveBeenCalled()
   await waitFor(() => expect(screen.queryByText('1 thông báo chưa đọc')).not.toBeInTheDocument())
+})
+
+test('a stale order alert reports the claim conflict without opening another operator order', async () => {
+  notifications = [{ ...alert(0), NotificationType: 'NewOrder', ReferenceType: 'Order', ReferenceId: ids[0] }]
+  api.claimOrder.mockImplementation(async () => { notifications = []; throw new Error('Đơn hàng đã có người tiếp nhận xử lý') })
+  const router = createMemoryRouter([{ path: '/', element: <AdminNotifications /> }])
+  render(<AuthContext.Provider value={makeAuth({ role: 'Staff', permissions: ['orders:view', 'orders:update'] })}><RouterProvider router={router} /></AuthContext.Provider>)
+  fireEvent.click(screen.getByRole('button', { name: 'Thông báo' }))
+  fireEvent.click(await screen.findByRole('link', { name: 'Mở thông báo: Cảnh báo tồn kho thấp 1' }))
+  expect(await screen.findByRole('alert')).toHaveTextContent('Đơn hàng đã có người tiếp nhận xử lý')
+  expect(router.state.location.pathname).toBe('/')
+  expect(api.markNotificationRead).not.toHaveBeenCalled()
+  expect(await screen.findByText('Chưa có thông báo.')).toBeInTheDocument()
+})
+
+test('reading a new-order alert does not claim it and repeated clicks send only one claim', async () => {
+  notifications = [{ ...alert(0), NotificationType: 'NewOrder', ReferenceType: 'Order', ReferenceId: ids[0] }]
+  render(<AuthContext.Provider value={makeAuth({ role: 'Staff', permissions: ['orders:view', 'orders:update'] })}><MemoryRouter><AdminNotifications /></MemoryRouter></AuthContext.Provider>)
+  fireEvent.click(screen.getByRole('button', { name: 'Thông báo' }))
+  fireEvent.click(await screen.findByRole('button', { name: 'Đánh dấu đã đọc' }))
+  await waitFor(() => expect(api.markNotificationRead).toHaveBeenCalled())
+  expect(api.claimOrder).not.toHaveBeenCalled()
+  let finish
+  api.claimOrder.mockImplementation(() => new Promise(resolve => { finish = resolve }))
+  await waitFor(() => expect(screen.queryByRole('button', { name: 'Đánh dấu đã đọc' })).not.toBeInTheDocument())
+  const link = await screen.findByRole('link', { name: 'Mở thông báo: Cảnh báo tồn kho thấp 1' })
+  fireEvent.click(link); fireEvent.click(link)
+  await waitFor(() => expect(api.claimOrder).toHaveBeenCalledTimes(1))
+  await act(async () => finish({}))
 })
 
 test('a shared acknowledgement on the server refreshes the dot after another operator confirms', async () => {

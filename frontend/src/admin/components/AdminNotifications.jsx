@@ -8,6 +8,7 @@ import { markAllNotificationsRead, markNotificationRead } from '../../services/a
 import bell from '../../assets/admin/notification-bell.svg'
 import useAdminQuery from '../hooks/useAdminQuery.js'
 import { notificationTarget } from '../lib/notifications.js'
+import { claimOrder } from '../services/orders.js'
 import './AdminNotifications.css'
 
 export default function AdminNotifications({ icon = bell, navigateToPage = false }) {
@@ -17,6 +18,9 @@ export default function AdminNotifications({ icon = bell, navigateToPage = false
   const [container, setContainer] = useState(null)
   const [busy, setBusy] = useState(false)
   const [failures, setFailures] = useState([])
+  const [claimingOrder, setClaimingOrder] = useState(null)
+  const [claimError, setClaimError] = useState('')
+  const claiming = useRef(false)
   const root = useRef(null)
   const trigger = useRef(null)
   const marking = useRef(new Map()), mounted = useRef(false), navigation = useRef(0)
@@ -33,12 +37,12 @@ export default function AdminNotifications({ icon = bell, navigateToPage = false
   useEffect(() => { mounted.current = true; return () => { mounted.current = false } }, [])
   const { withAccessToken, permissions } = useInternalAuth()
   const count = useAdminQuery('/users/me/notifications/unread-count', {}, true, { keepDataOnRefresh: true })
-  const list = useAdminQuery('/users/me/notifications', { page, page_size: pageSize, is_read: pageView && filter === 'unread' ? false : undefined }, expanded)
+  const list = useAdminQuery('/users/me/notifications', { page, page_size: pageSize, is_read: pageView && filter === 'unread' ? false : undefined }, expanded, { keepDataOnRefresh: true })
   if (pageView && list.data && page > 1 && (page - 1) * pageSize >= list.data.Total) setPage(Math.max(1, Math.ceil(list.data.Total / pageSize)))
   const refreshCount = count.refresh, refreshList = list.refresh
   useEffect(() => {
     const refresh = () => { refreshCount(); if (expanded) refreshList() }
-    const timer = window.setInterval(refresh, 60000)
+    const timer = window.setInterval(refresh, expanded ? 5000 : 15000)
     window.addEventListener('focus', refresh)
     window.addEventListener('admin-order-updated', refresh)
     return () => { window.clearInterval(timer); window.removeEventListener('focus', refresh); window.removeEventListener('admin-order-updated', refresh) }
@@ -80,6 +84,11 @@ export default function AdminNotifications({ icon = bell, navigateToPage = false
   async function openNotification(event, item, target) {
     if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return
     event.preventDefault()
+    if (item.NotificationType === 'NewOrder' && item.ReferenceType === 'Order' && item.ReferenceId
+      && permissions.includes('orders:update')) {
+      await receiveOrder(item)
+      return
+    }
     const version = ++navigation.current, origin = currentLocation.current
     setOpen(false)
     if (item.NotificationType === 'Chat' && item.ReferenceType === 'Conversation') {
@@ -96,6 +105,31 @@ export default function AdminNotifications({ icon = bell, navigateToPage = false
     }
   }
 
+  async function receiveOrder(item) {
+    if (claiming.current || busy) return
+    claiming.current = true
+    setClaimingOrder(item.ReferenceId)
+    setClaimError('')
+    const version = ++navigation.current, origin = currentLocation.current
+    try {
+      await withAccessToken((token) => claimOrder(token, item.ReferenceId))
+      window.dispatchEvent(new Event('admin-order-updated'))
+      if (!mounted.current) return
+      count.refresh(); list.refresh()
+      if (navigation.current !== version || currentLocation.current !== origin) return
+      setOpen(false)
+      navigate('/admin/orders/' + encodeURIComponent(item.ReferenceId))
+    } catch (failure) {
+      if (mounted.current) {
+        setClaimError(failure.message || 'Không thể nhận xử lý đơn hàng. Vui lòng thử lại.')
+        count.refresh(); list.refresh()
+      }
+    } finally {
+      claiming.current = false
+      if (mounted.current) setClaimingOrder(null)
+    }
+  }
+
   const failure = failures[0]
 
   const panel = <section id="admin-notifications" aria-label="Danh sách thông báo" className={pageView ? 'admin-notifications-page' : 'absolute top-[52px] right-0 z-30 w-[360px] max-w-[calc(100vw-32px)] rounded-[14px] border border-admin-border bg-white p-4 text-admin-text shadow-lg max-[600px]:fixed max-[600px]:top-4 max-[600px]:right-4 max-[600px]:max-h-[calc(100dvh-32px)] max-[600px]:overflow-y-auto'}>
@@ -109,14 +143,15 @@ export default function AdminNotifications({ icon = bell, navigateToPage = false
             aria-pressed={filter === value} disabled={busy} onClick={() => { setFilter(value); setPage(1) }}>{label}</button>)}
         </div></>}
       {count.error && <ErrorState title="Không cập nhật được thông báo" message={count.error} onRetry={() => { count.refresh(); list.refresh() }} className="py-4" />}
-      {list.loading ? <LoadingState label="Đang tải thông báo…" className="py-8" /> : list.error ? <ErrorState message={list.error} onRetry={list.refresh} className="py-6" /> : !list.data?.Items.length ? <EmptyState title={pageView && filter === 'unread' ? 'Bạn đã đọc hết thông báo.' : 'Chưa có thông báo.'} headingLevel={3} className="py-10 [&_h3]:text-sm" /> : <ul className={pageView ? 'admin-notification-list' : 'my-3 max-h-[350px] overflow-y-auto'}>
+      {claimError && <p role="alert" className="my-3 text-sm text-admin-red">{claimError}</p>}
+      {list.loading && !list.data ? <LoadingState label="Đang tải thông báo…" className="py-8" /> : list.error ? <ErrorState message={list.error} onRetry={list.refresh} className="py-6" /> : !list.data?.Items.length ? <EmptyState title={pageView && filter === 'unread' ? 'Bạn đã đọc hết thông báo.' : 'Chưa có thông báo.'} headingLevel={3} className="py-10 [&_h3]:text-sm" /> : <ul className={pageView ? 'admin-notification-list' : 'my-3 max-h-[350px] overflow-y-auto'}>
         {list.data.Items.map((item) => {
           const target = notificationTarget(item, permissions)
           const queueAlert = item.NotificationType === 'Chat' && item.ReferenceType === 'Conversation' && item.ActionUrl === `/admin/support?conversation=${item.ReferenceId}`
           const href = queueAlert ? '/admin/support' : target
           const content = <><h3 className="text-sm font-semibold">{item.Title}</h3><p className="mt-1 text-xs leading-relaxed text-admin-muted">{item.Content}</p><time dateTime={item.CreatedAt} className="mt-1 block text-[10px] text-admin-muted">{formatDateTime(item.CreatedAt)}</time></>
           return <li key={item.NotificationId} className={pageView ? 'admin-notification-row' : `border-b border-admin-border p-3 last:border-0 ${item.IsRead ? '' : 'bg-admin-soft'}`}>
-          {target ? <Link to={href} aria-label={'Mở thông báo: ' + item.Title} className="block rounded-sm hover:text-admin-blue" onClick={(event) => void openNotification(event, item, target)}>{content}</Link> : content}
+          {target ? <Link to={href} aria-label={'Mở thông báo: ' + item.Title} aria-busy={claimingOrder === item.ReferenceId || undefined} className="block rounded-sm hover:text-admin-blue" onClick={(event) => void openNotification(event, item, target)}>{content}</Link> : content}
           {pageView && <span className="mt-2 block text-xs text-admin-muted">{item.IsRead ? 'Đã đọc' : 'Chưa đọc'}</span>}
           <div className="mt-2 flex items-center justify-between gap-2">
             {target && <Link className="text-xs text-admin-blue hover:underline" to={href} onClick={(event) => void openNotification(event, item, target)}>Xem chi tiết</Link>}

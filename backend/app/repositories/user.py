@@ -7,11 +7,12 @@ import re
 import uuid
 from datetime import datetime
 
-from sqlalchemy import func, or_, select, update
+from sqlalchemy import and_, exists, func, or_, select, update
 
-from app.models import Address, Conversation, Notification, User
+from app.models import Address, Conversation, Notification, Order, User
 
 from .base import BaseRepository
+from .order_scope import order_has_no_responsible_staff, order_is_responsible_to
 
 
 class UserRepository(BaseRepository[User]):
@@ -144,6 +145,20 @@ class AddressRepository(BaseRepository[Address]):
 class NotificationRepository(BaseRepository[Notification]):
     model = Notification
 
+    @staticmethod
+    def _visible_to(user_id: uuid.UUID):
+        available_order = exists(select(Order.OrderId).where(
+            Order.OrderId == Notification.ReferenceId,
+            or_(order_is_responsible_to(user_id),
+                and_(Order.OrderStatus == 'Pending', order_has_no_responsible_staff())),
+        ))
+        return or_(Notification.NotificationType != 'NewOrder', Notification.ReferenceType.is_(None),
+                   Notification.ReferenceType != 'Order', available_order)
+
+    def get_by_id_and_user(self, notification_id: uuid.UUID, user_id: uuid.UUID) -> Notification | None:
+        return self.get_one(Notification.NotificationId == notification_id, Notification.UserId == user_id,
+                            self._visible_to(user_id))
+
     def resolve_new_order(self, order_id: uuid.UUID, now: datetime) -> None:
         """Resolve only the shared new-order alert; retain every recipient's history."""
         self.session.execute(update(Notification).where(
@@ -172,7 +187,7 @@ class NotificationRepository(BaseRepository[Notification]):
         offset: int | None = None,
         limit: int | None = None,
     ) -> list[Notification]:
-        conditions = [Notification.UserId == user_id]
+        conditions = [Notification.UserId == user_id, self._visible_to(user_id)]
         if is_read is not None:
             conditions.append(Notification.IsRead.is_(is_read))
         return self.get_all(
@@ -183,7 +198,7 @@ class NotificationRepository(BaseRepository[Notification]):
         )
 
     def count_by_user(self, user_id: uuid.UUID, *, is_read: bool | None = None) -> int:
-        conditions = [Notification.UserId == user_id]
+        conditions = [Notification.UserId == user_id, self._visible_to(user_id)]
         if is_read is not None:
             conditions.append(Notification.IsRead.is_(is_read))
         return self.count(*conditions)

@@ -505,6 +505,8 @@ Phạm vi, phần giữ lại và kết quả xác minh: [bản bổ sung](updat
 
 Admin có thể can thiệp đơn đang do Staff xử lý nhưng không chiếm lại `AssignedStaffId`. Nút và API của Staff vẫn cho phép người xác nhận đầu tiên tiếp tục xử lý; nếu Admin xác nhận đơn Pending trước, `AssignedStaffId` là Admin và Staff bị chặn. Đơn cũ được đối chiếu với người thực hiện lần chuyển `Pending → Confirmed` đầu tiên trong lịch sử để khôi phục quyền phụ trách nếu dữ liệu đã bị ghi đè. Ghi chú nội bộ không thay đổi người phụ trách. Chi tiết: [quyết định quyền xử lý đơn](updates/2026-11-26-admin-order-takeover.md).
 
+Điều chỉnh 01/12/2026: `POST /admin/orders/{order_id}/claim` cho Staff/Admin đang đăng nhập, không có body; nhận đơn `Pending` chưa có người phụ trách và trả `AdminOrderDetailResponse`. Người bấm trước sở hữu đơn; gọi lại bởi cùng người nhận trả 200 mà không thêm lịch sử, người khác trả 409 `order_already_claimed`, đơn không còn chờ nhận trả 400 `order_not_claimable`, không tồn tại trả 404. Nhận đơn khóa dòng và xác nhận thông báo trong cùng transaction, không thay trạng thái/thanh toán/tồn kho. Staff chỉ đọc đơn mình đã nhận; Admin đọc tất cả. `PATCH /admin/orders/{order_id}` từ chối phân công thủ công bằng `AssignedStaffId` (400 `order_assignment_read_only`).
+
 ### Bổ sung tiếp 21/10/2026 — sửa chay số tồn trong chi tiết sản phẩm
 
 `PATCH /admin/variants/{variant_id}/stock` chỉ Admin: body `{"StockQuantity": 8, "ExpectedStockQuantity": 3}` đặt số tồn từ giá trị đang hiển thị 3 thành 8. Hai trường là số nguyên thực sự, không âm, tối đa 2.147.483.647. Trả `{"ProductVariantId": "...", "StockQuantity": 8}`. Không tạo lịch sử/phiếu điều chỉnh, không đổi giá vốn.

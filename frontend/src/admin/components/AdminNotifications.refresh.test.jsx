@@ -88,12 +88,12 @@ test.each(['admin-order-updated', 'focus'])('%s refreshes both the dot and the o
   expect(api.markNotificationRead).not.toHaveBeenCalled()
 })
 
-test('background changes are checked at 60 seconds and polling stops after unmount', async () => {
+test('background changes are checked at 15 seconds and polling stops after unmount', async () => {
   vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] })
   const { unmount } = open()
   await screen.findByText('2 thông báo chưa đọc')
   notifications.forEach(note => { note.IsRead = true })
-  await act(async () => { await vi.advanceTimersByTimeAsync(59999) })
+  await act(async () => { await vi.advanceTimersByTimeAsync(14999) })
   expect(countRequests()).toBe(1)
   expect(dot()).toBeVisible()
   await act(async () => { await vi.advanceTimersByTimeAsync(1) })
@@ -102,6 +102,19 @@ test('background changes are checked at 60 seconds and polling stops after unmou
   unmount()
   await act(async () => { await vi.advanceTimersByTimeAsync(60000) })
   expect(countRequests()).toBe(2)
+})
+
+test('an order claimed elsewhere disappears from the open list at the next five-second refresh', async () => {
+  vi.spyOn(window, 'requestAnimationFrame').mockImplementation(callback => window.setTimeout(() => callback(performance.now()), 0))
+  vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] })
+  open('/admin/notifications')
+  const page = await screen.findByRole('region', { name: 'Danh sách thông báo' })
+  await within(page).findByText('Đơn mới 1')
+  notifications = notifications.slice(1) // The API hides the first order after another operator receives it.
+  await act(async () => { await vi.advanceTimersByTimeAsync(5000) })
+  await waitFor(() => expect(within(page).queryByText('Đơn mới 1')).not.toBeInTheDocument())
+  expect(within(page).getByText('Đơn mới 2')).toBeInTheDocument()
+  expect(screen.getByText('1 thông báo chưa đọc')).toBeInTheDocument()
 })
 
 test('the dot stays visible while a refresh is waiting for the unread count', async () => {

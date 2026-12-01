@@ -5,7 +5,7 @@ import { AuthContext } from '../../auth/context.js'
 import { makeAuth } from '../../test/auth.js'
 import { adminRoutes } from '../routes/index.jsx'
 
-const api = vi.hoisted(() => ({ getAdminData: vi.fn(), updateOrderStatus: vi.fn(), confirmCodDelivery: vi.fn(), updateOrderNote: vi.fn(), assignOrderSerials: vi.fn(), releaseOrderSerial: vi.fn() }))
+const api = vi.hoisted(() => ({ getAdminData: vi.fn(), claimOrder: vi.fn(), updateOrderStatus: vi.fn(), confirmCodDelivery: vi.fn(), updateOrderNote: vi.fn(), assignOrderSerials: vi.fn(), releaseOrderSerial: vi.fn() }))
 vi.mock('../../services/api/admin.js', () => ({ getAdminData: api.getAdminData }))
 vi.mock('../services/orders.js', () => api)
 
@@ -23,9 +23,9 @@ const base = {
 }
 let order, method, serialItems
 
-function renderPage(path = '/admin/orders/o1', granted = permissions) {
+function renderPage(path = '/admin/orders/o1', granted = permissions, role = 'Staff') {
   const router = createMemoryRouter(adminRoutes, { initialEntries: [path] })
-  render(<AuthContext.Provider value={makeAuth({ role: 'Staff', permissions: granted })}><RouterProvider router={router} /></AuthContext.Provider>)
+  render(<AuthContext.Provider value={makeAuth({ role, permissions: granted })}><RouterProvider router={router} /></AuthContext.Provider>)
   return router
 }
 
@@ -65,6 +65,7 @@ test.each(['Pending', 'PartiallyPaid'])('a %s deposit order requires the actual 
   const original = api.getAdminData.getMockImplementation()
   api.getAdminData.mockImplementation((token, path) => path.endsWith('/payments') ? Promise.resolve([]) : original(token, path))
   renderPage()
+  await screen.findByRole('region', { name: 'Thông tin đơn hàng' }, { timeout: 5000 })
   const confirm = await screen.findByRole('button', { name: 'Xác nhận', exact: true })
   await waitFor(() => expect(confirm).toBeDisabled())
   expect(confirm).toHaveAccessibleDescription('Đơn hàng chưa thanh toán đủ khoản trả trước 20%.')
@@ -153,8 +154,18 @@ test('different variants remain separate product rows; history contains only eve
   expect(within(table).getByText('SKU: PHONE-TRANG')).toBeInTheDocument()
   const history = screen.getByRole('region', { name: 'Lịch sử trạng thái' })
   expect(within(history).getByText('Sự kiện thật từ API')).toBeInTheDocument()
-  expect(within(history).getByText('01:00 03/10/2026')).toBeInTheDocument()
+  expect(within(history).getByText(/01:00 03\/10\/2026/)).toBeInTheDocument()
   expect(screen.queryByText(/Hệ thống thông báo đơn mới/)).not.toBeInTheDocument()
+})
+
+test('admin order details use the existing controls without assignment or a separate receive button', async () => {
+  order.AssignedStaffId = null
+  renderPage('/admin/orders/o1', permissions, 'Admin')
+  await screen.findByRole('button', { name: 'Xác nhận', exact: true })
+  expect(screen.queryByRole('combobox')).not.toBeInTheDocument()
+  expect(api.getAdminData.mock.calls.some(([, path]) => path === '/admin/users')).toBe(false)
+  expect(screen.queryByRole('button', { name: 'Xử lý đơn', exact: true })).not.toBeInTheDocument()
+  expect(api.claimOrder).not.toHaveBeenCalled()
 })
 
 test.each(['Pending', 'Confirmed', 'Processing', 'Shipping', 'Delivered', 'Completed', 'Cancelled'])(

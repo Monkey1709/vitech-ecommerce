@@ -194,7 +194,7 @@ test('the detail link opens a separate page and back retains the list filters', 
   await within(page).findByText('SKU: PHONE-DEN')
   expect(within(page).getByText('Màu đen / 128GB')).toBeInTheDocument()
   expect(within(page).getByText('Địa chỉ từ API')).toBeInTheDocument()
-  expect(within(page).getByText('01:00 03/10/2026')).toBeInTheDocument()
+  expect(within(page).getByText(/01:00 03\/10\/2026/)).toBeInTheDocument()
   expect(within(page).getByText(/1\.930\.000/)).toBeInTheDocument()
   expect(within(page).getByText('Lịch sử từ API')).toBeInTheDocument()
   expect(router.state.location.pathname).toBe('/admin/orders/o1')

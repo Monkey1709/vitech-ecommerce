@@ -43,11 +43,12 @@ export function initialOrderOperatorId(order) {
   const initialConfirmation = order?.StatusHistories?.find((entry) => entry.OldStatus === 'Pending'
     && entry.NewStatus === 'Confirmed' && entry.ChangedByUserId
     && ['Admin', 'Staff'].includes(entry.ChangedByRole))
+  if (initialConfirmation?.ChangedByRole === 'Admin' && order?.AssignedStaffId) return order.AssignedStaffId
   return initialConfirmation?.ChangedByUserId || order?.AssignedStaffId || null
 }
 export const canOperateOrder = (order, auth) => Boolean(order && auth.permissions.includes('orders:update') && (
   auth.user.Role === 'Admin' || (auth.user.Role === 'Staff' && (
-    initialOrderOperatorId(order) === auth.user.UserId || (order.OrderStatus === 'Pending' && !initialOrderOperatorId(order))
+    initialOrderOperatorId(order) === auth.user.UserId
   ))
 ))
 export const canCancelOrder = (order) => !order.SourceReturnRequestId && ['Pending', 'Confirmed', 'Processing', 'Shipping'].includes(order.OrderStatus)

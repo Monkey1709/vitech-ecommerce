@@ -132,6 +132,37 @@ def test_two_checkouts_of_the_same_cart_create_one_order_even_with_spare_stock(p
                      'WHERE c."UserId" = :id', id=customer["id"]) == 0
 
 
+@pytest.mark.parametrize('first_role', ['Staff', 'Admin'])
+def test_two_operators_claiming_one_order_keep_the_first_owner(pg, team, methods, first_role):
+    item = stocked_variant(pg, team, quantity=2)
+    customer, headers = new_customer(pg)
+    fill_cart(pg, headers, item, 1)
+    with Session(pg.engine) as session:
+        order_id = OrderService(session).create_order(Actor(uuid.UUID(customer['id']), 'Customer'), OrderCreate(
+            ShippingMethodId=methods['shipping'], PaymentMethodId=methods['cod'],
+            ReceiverName='Khách', ReceiverPhone='0900000000', ShippingAddress='1 Đường A')).OrderId
+    first = Actor(uuid.UUID(team['staff_id' if first_role == 'Staff' else 'admin_id']), first_role)
+    second_role = 'Admin' if first_role == 'Staff' else 'Staff'
+    second = Actor(uuid.UUID(team['admin_id' if second_role == 'Admin' else 'staff_id']), second_role)
+
+    def claim(session, step, actor):
+        service = OrderService(session)
+        original = service.orders.get_by_id_for_update
+        def locked(identity):
+            order = original(identity)
+            return step(lambda: order)
+        service.orders.get_by_id_for_update = locked
+        return service.claim_order(actor, order_id).AssignedStaffId
+
+    results = overlapping_calls(pg.engine, lambda session, step: claim(session, step, first),
+                                lambda session, step: claim(session, step, second), lock_table='Orders')
+    assert results['first'] == ('ok', first.user_id), results
+    assert results['second'] == ('refused', 'order_already_claimed'), results
+    assert pg.scalar('SELECT "AssignedStaffId" FROM "Orders" WHERE "OrderId" = :id', id=str(order_id)) == first.user_id
+    assert pg.scalar('SELECT count(*) FROM "OrderStatusHistories" WHERE "OrderId" = :id AND "Note" = :note',
+                     id=str(order_id), note='Tiếp nhận xử lý đơn hàng') == 1
+
+
 @pytest.mark.parametrize("second_api", ["address_book", "profile_default"])
 def test_overlapping_address_apis_keep_one_active_default(pg, second_api):
     customer, _ = new_customer(pg)

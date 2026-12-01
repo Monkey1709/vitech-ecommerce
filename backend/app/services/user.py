@@ -323,9 +323,7 @@ class NotificationService(BaseService):
     def mark_read(self, actor: Actor, notification_id: uuid.UUID) -> NotificationResponse:
         require_role(actor, *ANY_ROLE)
         with self.transaction():
-            notification = self.notifications.get_one(
-                Notification.NotificationId == notification_id, Notification.UserId == actor.user_id
-            )
+            notification = self.notifications.get_by_id_and_user(notification_id, actor.user_id)
             if notification is None:
                 raise NotFoundError("Không tìm thấy thông báo", code="notification_not_found")
             # Recheck a cached queue link before returning its navigation target.

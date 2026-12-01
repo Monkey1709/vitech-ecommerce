@@ -333,13 +333,14 @@ class OrderService(BaseService):
                 reference_id=order.OrderId,
             )
             total = f"{order.TotalAmount:,.0f}".replace(",", ".")
-            for operator in self.users.list_users(role="Admin", account_status="Active"):
-                self.notifications.notify(
-                    operator.UserId, title="Đơn hàng mới chờ phân công",
-                    content=f"Đơn hàng {order.OrderCode} vừa được đặt, tổng {total}đ ({payment.Name}), chờ phân công.",
-                    notification_type="NewOrder", action_url=f"/admin/orders/{order.OrderId}",
-                    reference_type="Order", reference_id=order.OrderId,
-                )
+            for role in STAFF_OR_ADMIN:
+                for operator in self.users.list_users(role=role, account_status="Active"):
+                    self.notifications.notify(
+                        operator.UserId, title="Đơn hàng mới chờ xác nhận",
+                        content=f"Đơn hàng {order.OrderCode} vừa được đặt, tổng {total}đ ({payment.Name}). Nhấn vào thông báo để xem và xử lý đơn.",
+                        notification_type="NewOrder", action_url=f"/admin/orders/{order.OrderId}",
+                        reference_type="Order", reference_id=order.OrderId,
+                    )
             self.orders.flush()
             return OrderDetailResponse.model_validate(self.orders.get_detail(order.OrderId))
 
@@ -453,6 +454,28 @@ class OrderService(BaseService):
     # Staff / Admin
     # ==================================================================
 
+    def claim_order(self, actor: Actor, order_id: uuid.UUID) -> AdminOrderDetailResponse:
+        """The first operator to claim a new order owns it, independently of payment/confirmation."""
+        require_role(actor, *STAFF_OR_ADMIN)
+        with self.transaction():
+            order = self.orders.get_by_id_for_update(order_id)
+            if order is None:
+                raise NotFoundError("Không tìm thấy đơn hàng", code="order_not_found")
+            responsible_id = self._initial_order_operator_id(order)
+            if responsible_id is not None and responsible_id != actor.user_id:
+                raise ConflictError("Đơn hàng đã có người tiếp nhận xử lý", code="order_already_claimed")
+            if responsible_id is None:
+                if order.OrderStatus != ORDER_PENDING:
+                    raise BusinessRuleError("Đơn hàng không còn chờ tiếp nhận xử lý", code="order_not_claimable")
+                order.AssignedStaffId = actor.user_id
+                self._record_history(order, ORDER_PENDING, ORDER_PENDING, changed_by=actor.user_id,
+                                     note="Tiếp nhận xử lý đơn hàng")
+            self.notifications.resolve_new_order(order.OrderId)
+            self.orders.flush()
+            response = AdminOrderDetailResponse.model_validate(self.orders.get_detail(order_id))
+            response.AssignedStaffId = actor.user_id
+            return response
+
     def admin_list_orders(
         self,
         actor: Actor,
@@ -474,7 +497,6 @@ class OrderService(BaseService):
         filters = {
             "customer_id": customer_id,
             "assigned_staff_id": assigned_staff_id,
-            "include_unassigned_pending": False,
             "order_status": order_status,
             "payment_status": payment_status,
             "ordered_from": ordered_from,
@@ -485,7 +507,6 @@ class OrderService(BaseService):
         if actor.role != "Admin":
             # Staff see only orders assigned to them; client filters never define authorization scope.
             filters["assigned_staff_id"] = actor.user_id
-            filters["include_unassigned_pending"] = False
         orders = self.orders.list_orders(**filters, offset=offset, limit=limit)
         responsible_ids = self.orders.responsible_staff_ids([order.OrderId for order in orders])
         items = []
@@ -540,6 +561,8 @@ class OrderService(BaseService):
             if order is None:
                 raise NotFoundError("Không tìm thấy đơn hàng", code="order_not_found")
             current, target = order.OrderStatus, data.OrderStatus
+            if current == ORDER_PENDING and self._initial_order_operator_id(order) is None:
+                order.AssignedStaffId = actor.user_id
             self._require_order_operator(actor, order)
             self._restore_order_operator_from_history(order)
             if target == ORDER_CANCELLED:
@@ -626,36 +649,12 @@ class OrderService(BaseService):
             if order is None:
                 raise NotFoundError("Không tìm thấy đơn hàng", code="order_not_found")
             values = data.model_dump(exclude_unset=True)
-            assignment_requested = "AssignedStaffId" in values
-            requested_assignee = values.pop("AssignedStaffId", order.AssignedStaffId)
-            if assignment_requested:
-                require_role(actor, *ADMIN_ONLY)
-                if order.OrderStatus != ORDER_PENDING or self._initial_order_operator_id(order) is not None:
-                    raise BusinessRuleError("Chỉ được phân công đơn hàng đang chờ xác nhận",
-                                            code="order_assignment_only_pending")
-                if requested_assignee is not None:
-                    staff = self.users.get_by_id(requested_assignee)
-                    if (staff is None or staff.Role != "Staff" or staff.AccountStatus != "Active"
-                            or staff.IsDeleted):
-                        raise BusinessRuleError("Nhân viên được chọn không hoạt động hoặc không hợp lệ",
-                                                code="order_assignee_invalid")
-                changed_assignment = requested_assignee != order.AssignedStaffId
-                order.AssignedStaffId = requested_assignee
-            else:
-                changed_assignment = False
             self._require_order_operator(actor, order)
+            if "AssignedStaffId" in values:
+                raise BusinessRuleError("Không phân công thủ công; người bấm xử lý trước sẽ nhận đơn",
+                                        code="order_assignment_read_only")
             self._restore_order_operator_from_history(order)
             self.orders.update(order, values)
-            if changed_assignment and requested_assignee is not None:
-                self.notifications.notify(
-                    requested_assignee,
-                    title="Đơn hàng được phân công cho bạn",
-                    content=f"Đơn hàng {order.OrderCode} đã được giao cho bạn xử lý.",
-                    notification_type=ORDER_NOTIFICATION_TYPE,
-                    action_url=f"/admin/orders/{order.OrderId}",
-                    reference_type="Order",
-                    reference_id=order.OrderId,
-                )
             self.orders.flush()
             response = AdminOrderDetailResponse.model_validate(self.orders.get_detail(order_id))
             response.AssignedStaffId = self._initial_order_operator_id(order)

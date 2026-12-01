@@ -136,6 +136,11 @@ def admin_get_order(order_id: uuid.UUID, service: Orders, actor: CurrentActor):
     return service.admin_get_order(actor, order_id)
 
 
+@admin_router.post("/orders/{order_id}/claim", response_model=AdminOrderDetailResponse)
+def claim_order(order_id: uuid.UUID, service: Orders, actor: CurrentActor):
+    return service.claim_order(actor, order_id)
+
+
 @admin_router.get("/orders/{order_id}/history", response_model=list[AdminOrderStatusHistoryResponse])
 def admin_get_order_history(order_id: uuid.UUID, service: Orders, actor: CurrentActor):
     return service.admin_get_order_status_history(actor, order_id)

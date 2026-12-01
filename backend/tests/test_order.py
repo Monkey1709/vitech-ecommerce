@@ -167,10 +167,10 @@ class OwnershipAndCancelTest(OrderTestBase):
     def test_cancel_restores_stock_and_coupon_exactly_once(self):
         cancelled = self.svc.cancel_customer_order(self.f.actor(self.customer), self.order.OrderId, OrderCancelRequest(CancelReason="Đổi ý"))
         self.assertEqual((cancelled.OrderStatus, cancelled.PaymentStatus), ("Cancelled", "Cancelled"))
-        for user in (self.staff, self.admin):
-            alert = self.f.notifications_for(user)[-1]
-            self.assertEqual(alert.Title, "Khách hủy đơn")
-            self.assertIn("Lý do: Đổi ý", alert.Content)
+        alert = self.f.notifications_for(self.admin)[-1]
+        self.assertEqual(alert.Title, "Khách hủy đơn")
+        self.assertIn("Lý do: Đổi ý", alert.Content)
+        self.assertEqual(self.f.notifications_for(self.staff), [])
         self.assertEqual((self.variant.StockQuantity, self.coupon.UsedCount), (5, 0))
         with self.assertRaises(BusinessRuleError) as ctx:
             self.svc.cancel_customer_order(self.f.actor(self.customer), self.order.OrderId, OrderCancelRequest())
@@ -320,7 +320,9 @@ class RolePermissionTest(OrderTestBase):
         ):
             with self.assertRaises(PermissionDeniedError):
                 call(self.f.actor(self.customer))
-        self.assertEqual(self.svc.admin_get_order(self.f.actor(self.staff), order.OrderId).OrderId, order.OrderId)
+        with self.assertRaises(NotFoundError):
+            self.svc.admin_get_order(self.f.actor(self.staff), order.OrderId)
+        self.assertEqual(self.svc.admin_get_order(self.f.actor(self.admin), order.OrderId).OrderId, order.OrderId)
 
     def test_cogs_is_admin_only(self):
         variant = self.f.variant(stock=3, cost="70000.00")

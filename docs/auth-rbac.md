@@ -92,9 +92,9 @@ Quyết định 09/10/2026: mã giảm giá thuộc Khuyến mãi; **Xuất báo
 - Danh mục/thương hiệu/nhà cung cấp đã ẩn vẫn hiện với Staff/Admin ở trạng thái ẩn (B3.12, 3.13, 3.16), khách hàng không thấy.
 - Luồng hoàn tiền (COD hoàn theo cách nào, công thức số tiền) vẫn cần đặc tả trước khi làm service. Quyền điều chỉnh tồn trực tiếp, duyệt đăng nội dung và chuyển người phụ trách vẫn cần mô tả riêng; chưa mở mặc định.
 
-## Điều chỉnh hiện hành 01/12/2026 — phạm vi đơn hàng Staff
+## Điều chỉnh hiện hành 01/12/2026 — người tiếp nhận đơn hàng
 
-Quy tắc cũ cho phép Staff xem đơn `Pending` chưa có người phụ trách đã được thay thế. Staff chỉ được xem và xử lý đơn được phân công cho chính mình; Admin xem toàn bộ đơn. Đơn chưa phân công chỉ hiển thị cho Admin. Admin có thể phân công hoặc đổi nhân viên cho đơn `Pending` sang một tài khoản Staff đang hoạt động. Staff không thể tự nhận đơn chưa phân công. Báo cáo của Staff chỉ tổng hợp các đơn thuộc phạm vi này.
+Đơn mới gửi thông báo cho mọi Staff/Admin đang hoạt động. Bấm trực tiếp vào thông báo để nhận đơn qua `POST /admin/orders/{order_id}/claim` rồi mở chi tiết; không có nút nhận đơn riêng. Backend khóa dòng và ghi người nhận trong cùng transaction, nên người khác không thể nhận lại đơn đã có người xử lý. Thông báo đơn mới sau đó chỉ còn hiển thị với người nhận; mọi tài khoản khác, kể cả Admin, không thấy thông báo đó trong danh sách, phân trang hoặc bộ đếm. Đánh dấu đã đọc không nhận đơn. Không phân công hoặc đổi nhân viên thủ công. Staff chỉ xem và xử lý đơn mình đã nhận; Admin xem toàn bộ đơn. Đơn chưa nhận không xuất hiện trong danh sách hoặc báo cáo của Staff; nhân viên nhận đơn trực tiếp từ thông báo. Admin có thể hỗ trợ xử lý đơn nhưng không thay người phụ trách.
 
 
 ---

@@ -1,8 +1,8 @@
 """Admin order ownership and individual/shared new-order acknowledgements."""
 from app.core.rbac import permissions_for
-from app.models import Notification
+from app.models import Notification, OrderStatusHistory
 from app.schemas import OrderAdminUpdate, OrderStatusUpdate
-from app.services import BusinessRuleError, PermissionDeniedError
+from app.services import BusinessRuleError, ConflictError, NotFoundError, PermissionDeniedError
 from tests.fakes import notification_service
 from tests.test_order import OrderTestBase
 
@@ -19,12 +19,13 @@ class AdminOrderWorkflowTest(OrderTestBase):
         deleted = self.f.user("Staff", deleted=True)
         order = self.create_cod()
         alerts = [n for n in self.db.rows(Notification) if n.NotificationType == "NewOrder"]
-        self.assertEqual({n.UserId for n in alerts}, {self.staff.UserId, self.admin.UserId, other.UserId, locked.UserId})
+        self.assertEqual({n.UserId for n in alerts}, {self.staff.UserId, self.admin.UserId, other.UserId})
+        self.assertNotIn(locked.UserId, {n.UserId for n in alerts})
         self.assertNotIn(deleted.UserId, {n.UserId for n in alerts})
         self.assertTrue(all(n.ActionUrl == f"/admin/orders/{order.OrderId}" and not n.IsRead for n in alerts))
         expected_total = f"{order.TotalAmount:,.0f}".replace(",", ".")
         self.assertTrue(all(f"{expected_total}đ ({self.cod.Name})" in n.Content for n in alerts))
-        self.assertEqual(len(alerts), 4)
+        self.assertEqual(len(alerts), 3)
         self.assertFalse(any(n.NotificationType == "Order" and n.UserId != self.customer.UserId
                              for n in self.db.rows(Notification)))
         own = next(n for n in alerts if n.UserId == self.staff.UserId)
@@ -46,7 +47,9 @@ class AdminOrderWorkflowTest(OrderTestBase):
                 self.svc.update_order_status(self.f.actor(another), order.OrderId, OrderStatusUpdate(OrderStatus=target))
         self.svc.update_order_status(self.f.actor(self.admin), order.OrderId, OrderStatusUpdate(OrderStatus="Processing"))
         self.svc.update_order_status(self.f.actor(self.admin), order.OrderId, OrderStatusUpdate(OrderStatus="Shipping"))
-        self.assertEqual(self.svc.admin_get_order(self.f.actor(another), order.OrderId).AssignedStaffId, self.staff.UserId)
+        with self.assertRaises(NotFoundError):
+            self.svc.admin_get_order(self.f.actor(another), order.OrderId)
+        self.assertEqual(self.svc.admin_get_order(self.f.actor(self.admin), order.OrderId).AssignedStaffId, self.staff.UserId)
         with self.assertRaises(PermissionDeniedError):
             self.svc.confirm_cod_delivery(self.f.actor(another), order.OrderId)
         self.svc.confirm_cod_delivery(self.f.actor(self.staff), order.OrderId)
@@ -87,3 +90,65 @@ class AdminOrderWorkflowTest(OrderTestBase):
             self.assertIn(permission, granted)
         self.assertNotIn("products:update", granted)
         self.assertNotIn("users:manage", granted)
+
+    def test_claim_records_owner_before_confirmation_and_acknowledges_all_alerts(self):
+        order = self.create_cod()
+        self.svc.claim_order(self.f.actor(self.staff), order.OrderId)
+        stored = self.svc.orders.get_by_id(order.OrderId)
+        self.assertEqual((stored.OrderStatus, stored.AssignedStaffId), ('Pending', self.staff.UserId))
+        self.assertIn(('Order', order.OrderId), self.db.locks)
+        self.assertTrue(all(n.IsRead for n in self.db.rows(Notification) if n.NotificationType == 'NewOrder'))
+        self.assertEqual(self.svc.admin_get_order(self.f.actor(self.staff), order.OrderId).AssignedStaffId, self.staff.UserId)
+
+    def test_claim_is_idempotent_and_never_transfers_to_another_operator(self):
+        order = self.create_cod()
+        for _ in range(2):
+            self.svc.claim_order(self.f.actor(self.staff), order.OrderId)
+        claims = [h for h in self.db.rows(OrderStatusHistory) if h.Note == 'Tiếp nhận xử lý đơn hàng']
+        self.assertEqual(len(claims), 1)
+        for user in (self.f.user('Staff'), self.admin):
+            with self.assertRaises(ConflictError) as error:
+                self.svc.claim_order(self.f.actor(user), order.OrderId)
+            self.assertEqual(error.exception.code, 'order_already_claimed')
+        self.assertEqual(self.svc.orders.get_by_id(order.OrderId).AssignedStaffId, self.staff.UserId)
+
+    def test_admin_can_claim_and_staff_cannot_read_or_process_that_order(self):
+        order = self.create_cod()
+        self.svc.claim_order(self.f.actor(self.admin), order.OrderId)
+        with self.assertRaises(NotFoundError):
+            self.svc.admin_get_order(self.f.actor(self.staff), order.OrderId)
+        with self.assertRaises(PermissionDeniedError):
+            self.set_status(order.OrderId, 'Confirmed')
+        self.assertEqual(self.svc.orders.get_by_id(order.OrderId).AssignedStaffId, self.admin.UserId)
+
+    def test_claim_does_not_bypass_payment_validation_or_assign_on_read(self):
+        order = self.create_cod()
+        stored = self.svc.orders.get_by_id(order.OrderId)
+        stored.PaymentMethodId = self.qr.PaymentMethodId
+        self.svc.admin_get_order(self.f.actor(self.admin), order.OrderId)
+        self.assertIsNone(stored.AssignedStaffId)
+        self.svc.claim_order(self.f.actor(self.staff), order.OrderId)
+        with self.assertRaises(BusinessRuleError):
+            self.set_status(order.OrderId, 'Confirmed')
+        self.assertEqual((stored.OrderStatus, stored.AssignedStaffId), ('Pending', self.staff.UserId))
+
+    def test_manual_assignment_is_rejected_even_for_admin_on_unclaimed_orders(self):
+        order = self.create_cod()
+        with self.assertRaises(BusinessRuleError) as error:
+            self.svc.update_order_admin_info(self.f.actor(self.admin), order.OrderId,
+                                            OrderAdminUpdate(AssignedStaffId=self.staff.UserId))
+        self.assertEqual(error.exception.code, 'order_assignment_read_only')
+        self.assertIsNone(self.svc.orders.get_by_id(order.OrderId).AssignedStaffId)
+
+    def test_customer_cannot_claim_orders(self):
+        order = self.create_cod()
+        with self.assertRaises(PermissionDeniedError):
+            self.svc.claim_order(self.f.actor(self.customer), order.OrderId)
+
+    def test_admin_confirmation_keeps_the_staff_member_who_claimed_first(self):
+        order = self.create_cod()
+        self.svc.claim_order(self.f.actor(self.staff), order.OrderId)
+        self.svc.update_order_status(self.f.actor(self.admin), order.OrderId, OrderStatusUpdate(OrderStatus='Confirmed'))
+        detail = self.svc.admin_get_order(self.f.actor(self.staff), order.OrderId)
+        self.assertEqual(detail.AssignedStaffId, self.staff.UserId)
+        self.set_status(order.OrderId, 'Processing')

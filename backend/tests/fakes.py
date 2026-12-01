@@ -314,6 +314,17 @@ class FakeAddressRepo(FakeRepo):
 class FakeNotificationRepo(FakeRepo):
     model = Notification
 
+    def _visible_to(self, note, user_id):
+        if note.NotificationType != 'NewOrder' or note.ReferenceType != 'Order':
+            return True
+        order = self.db.get(Order, note.ReferenceId)
+        return order is not None and (order.AssignedStaffId == user_id or (
+            order.OrderStatus == 'Pending' and order.AssignedStaffId is None))
+
+    def get_by_id_and_user(self, notification_id, user_id):
+        note = self.db.get(Notification, notification_id)
+        return note if note is not None and note.UserId == user_id and self._visible_to(note, user_id) else None
+
     def resolve_new_order(self, order_id, now):
         for note in self.db.rows(Notification):
             if (note.NotificationType == 'NewOrder' and note.ReferenceType == 'Order'
@@ -336,7 +347,8 @@ class FakeNotificationRepo(FakeRepo):
                 note.Content = 'Cuộc trò chuyện này không còn trong hàng đợi tiếp nhận.'
 
     def _mine(self, user_id, is_read):
-        return self._rows(lambda n: n.UserId == user_id and (is_read is None or n.IsRead == is_read))
+        return self._rows(lambda n: n.UserId == user_id and (is_read is None or n.IsRead == is_read)
+                          and self._visible_to(n, user_id))
 
     def list_by_user(self, user_id, *, is_read=None, offset=None, limit=None):
         rows = sorted(self._mine(user_id, is_read), key=lambda n: n.CreatedAt or 0, reverse=True)

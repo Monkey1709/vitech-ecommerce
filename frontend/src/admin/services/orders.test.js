@@ -1,6 +1,6 @@
 // @vitest-environment node
 import { afterEach, expect, test, vi } from 'vitest'
-import { assignOrderSerials, confirmCodDelivery, releaseOrderSerial, updateOrderNote, updateOrderStatus } from './orders.js'
+import { assignOrderSerials, claimOrder, confirmCodDelivery, releaseOrderSerial, updateOrderNote, updateOrderStatus } from './orders.js'
 
 afterEach(() => vi.unstubAllGlobals())
 
@@ -12,18 +12,21 @@ test('order writes use the existing distinct workflow endpoints and encode path 
   await updateOrderNote('access', 'order/id', { InternalNote: null })
   await assignOrderSerials('access', 'order/id', { Items: [{ OrderItemId: 'item', SerialNumbers: ['SN-01'] }] })
   await releaseOrderSerial('access', 'order/id', 'SN/01')
+  await claimOrder('access', 'order/id')
   expect(fetch.mock.calls.map(([url, options]) => [url, options.method])).toEqual([
     ['/api/admin/orders/order%2Fid/status', 'POST'],
     ['/api/admin/orders/order%2Fid/confirm-cod-delivery', 'POST'],
     ['/api/admin/orders/order%2Fid', 'PATCH'],
     ['/api/admin/orders/order%2Fid/serials', 'POST'],
     ['/api/admin/orders/order%2Fid/serials/SN%2F01', 'DELETE'],
+    ['/api/admin/orders/order%2Fid/claim', 'POST'],
   ])
   expect(fetch.mock.calls.every(([, options]) => options.headers.Authorization === 'Bearer access' && options.credentials === 'include')).toBe(true)
   expect(fetch.mock.calls.slice(0, 4).map(([, options]) => JSON.parse(options.body))).toEqual([
     { OrderStatus: 'Confirmed', Note: null }, { Note: 'Đã thu đủ tiền' }, { InternalNote: null }, { Items: [{ OrderItemId: 'item', SerialNumbers: ['SN-01'] }] },
   ])
   expect(fetch.mock.calls[4][1].body).toBeUndefined()
+  expect(fetch.mock.calls[5][1].body).toBeUndefined()
 })
 
 test('server workflow restrictions reach the UI without silently substituting another write', async () => {
