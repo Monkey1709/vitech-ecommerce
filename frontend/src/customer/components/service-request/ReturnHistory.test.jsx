@@ -68,7 +68,7 @@ test('completion never implies a refund and unapproved amounts remain hidden', a
   mount('&request=r1')
   await screen.findByText('Hoàn tất')
   expect(screen.queryByText(/999/)).not.toBeInTheDocument()
-  expect(screen.getByText(/Máy cũ chỉ được nhập lại tồn khi phiếu hoàn tất/)).toBeInTheDocument()
+  expect(screen.queryByText(/Máy cũ chỉ được nhập lại tồn khi phiếu hoàn tất/)).not.toBeInTheDocument()
 })
 
 test('a completed return shows the saved condition and public result after loading history', async () => {

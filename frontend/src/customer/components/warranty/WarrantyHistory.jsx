@@ -133,6 +133,5 @@ export default function WarrantyHistory() {
         </li>)}</ul>
         <Pagination page={page} pageSize={PAGE_SIZE} total={list.data.Total} label="Phân trang yêu cầu bảo hành" onPageChange={(next) => update({ warrantyPage: next > 1 ? next : '' })} />
       </>}
-    <div className="cw-policy cw-history-note"><p>Tiến trình bảo hành được cập nhật sau mỗi bước xử lý. VieTech sẽ gửi thông báo khi có thay đổi hoặc kết quả.</p></div>
   </>
 }
