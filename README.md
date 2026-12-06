@@ -1,4 +1,4 @@
-# VieTech - Website bán hàng điện tử
+# VieTech - Website bán hàng điện tử tích hợp AI
 
 ## 1. Tổng quan dự án
 
